@@ -1,0 +1,155 @@
+Trivia: bílé znaky a komentáře
+******************************
+
+.[perex]
+Mezery, konce řádků a komentáře netvoří uzly stromu, ale visí na tokenech jako takzvaná trivia. Tato stránka vysvětluje, jaké pravidlo určuje jejich rozdělení mezi sousední tokeny a jak je číst i měnit, aniž byste poškodili zbytek souboru.
+
+
+Komu patří mezera
+=================
+
+Mezi dvěma tokeny může stát celá řada věcí: mezery, konce řádků, prázdné řádky i komentáře. Aby je bylo možné přesně popsat, nese každý token dvě pole trivia a jedno pravidlo určuje, co kam patří:
+
+**Koncová trivia** tokenu tvoří všechno za ním až po první konec řádku včetně. **Úvodní trivia** následujícího tokenu zahrnují zbytek: prázdné řádky, odsazení, komentáře na samostatných řádcích i dokumentační komentáře.
+
+```php
+$sum = 0; // running total
+		return $sum;
+```
+
+Středník za `0` má koncová trivia `[Whitespace " ", Comment "// running total", LineEnding "\n"]`, zatímco `return` nese úvodní trivia `[Whitespace "\t\t"]`. Komentář na řádku patří k řádku, na němž stojí, a dokumentační komentář nad metodou patří k dané metodě, což je přesně to, co čekáte, když metodu přesouváte.
+
+Trivia je `PhpToken`, jen takový, který PHP ignoruje. Její druh určuje vlastnost `id`, kterou porovnáváte s konstantami `Trivia::Whitespace`, `LineEnding`, `Comment`, `DocComment` a `OpenTag`. Pozici v parsovaném souboru udávají vlastnosti `line` a `pos`, přičemž u trivia vytvořených mimo lexer mají hodnotu `-1`. Bílé znaky se dělí na souvislé úseky mezer a jednotlivé konce řádků. Konec řádku, na kterém stojí předchozí token, patří jemu, takže v úvodních trivia představuje každý `LineEnding` jeden prázdný řádek nebo konec řádku s komentářem: odsazený token pod dvěma prázdnými řádky má úvodní trivia `[LineEnding, LineEnding, Whitespace]`, neodsazený pouze `[LineEnding, LineEnding]`.
+
+Tři zvláštnosti, které stojí za zapamatování:
+
+- **`<?php` není token**, ale trivia druhu `OpenTag` včetně povinné mezery či konce řádku za ním; tvoří vždy součást úvodních trivia následujícího tokenu.
+- **`?>` je token** (`Token::CloseTag`), který si nese i konec řádku, jenž PHP za ním polyká; parser ho vidí jako středník.
+- **Bílé znaky, které PHP počítá do samotného tokenu, zůstávají v jeho textu**: inline HTML, obsah heredocu včetně odsazení uzavíracího návěští nebo `( int )`. Trivia uvnitř interpolovaného řetězce (`"{$a /* c */}"`) mají nastavený příznak `inInterpolation`, protože uvnitř řetězce může mezera změnit syntaktický význam: `"${a}"` vloží proměnnou `$a`, zatímco `"${a }"` vloží proměnnou, jejíž název odpovídá hodnotě konstanty `a`. Metody formátující mezery podle pravidel (`setTrailingSpace()`, `setIndentation()`, `ensureStartsLine()`, `setBlankLinesBefore()`, `removeTrailingWhitespace()`, `removeTrivia()`) takový token nebo trivia odmítnou; `replaceTrivia()` i přímý zápis přes `setLeadingTrivia()` a `setTrailingTrivia()` je přijmou a odpovědnost za výsledek přechází na vás.
+
+
+Čtení
+=====
+
+Na nejčastější otázky existují připravené metody, takže pole trivia nemusíte procházet ručně:
+
+```php
+$token->getTrailingSpace();       // vodorovná mezera za tokenem na témže řádku, null když řádek končí nebo je tam komentář
+$token->startsLine();             // začíná řádek
+$token->getIndentation();         // odsazení řádku, který token začíná, jinak ''
+$token->getLineIndentation();     // odsazení řádku, na kterém token stojí, ať ho začíná, nebo ne
+$token->countBlankLinesBefore();  // prázdné řádky nad tokenem, nad komentářem, který k němu patří
+$token->hasComment();             // komentář v jeho trivia, před ním nebo za ním
+$token->getComments();            // ty komentáře jako pole Trivia
+$token->hasCommentUpTo($other);   // komentář kdekoli mezi dvěma tokeny téhož souboru, $token první
+$node->hasInnerComment();         // komentář uvnitř uzlu, kromě jeho okrajů
+$node->getInnerComments();
+$node->hasLeadingComment();       // komentář před uzlem, v úvodních trivia jeho prvního tokenu
+$node->getLeadingComments();
+$node->hasTrailingComment();      // komentář za uzlem, do konce jeho řádku
+$node->getTrailingComments();
+$node->getDocComment();           // dokumentační komentář uzlu jako Trivia, u parametru nejdřív ten za ním
+$token->getDocComments();         // dokumentační komentáře v trivia tokenu, bez těch uvnitř interpolace
+$node->leadingTrivia;             // trivia na vnějším okraji uzlu, tedy úvodní trivia jeho prvního tokenu
+$node->trailingTrivia;            // a koncová trivia posledního; uzel bez tokenů má obě prázdná
+Indentation::measureLineWidth($token, $style); // šířka fyzického řádku tak, jak ji vidíte, tabulátor podle stylu
+```
+
+Komentář tedy leží buď uvnitř uzlu, před ním, nebo za ním, a když potřebujete všechny tři, zkombinujete tři dotazy. Metody `hasLeadingComment()`, `hasTrailingComment()` i příslušné `get*Comments()` nabízí také token; `hasComment()` a `getComments()` se pak na tokenu ptají na obě strany současně.
+
+Dotazy na komentáře procházejí pouze vlastní tokeny daného uzlu, takže vracejí shodný výsledek pro odpojený podstrom, klon i fragment. Existují tři výjimky, které sahají mimo uzel, a vyžadují proto přítomnost souboru: `hasCommentUpTo()` překlenující dva tokeny, `getDocComment()` pro dokumentační komentář visící na sousedním tokenu a metody uzlu `removeTrivia()`, `replaceTrivia()` a `removeDocComment()`, jež hledají komentář na stejném místě. Na sousedním tokenu visí dokumentační komentář tehdy, když stojí na řádku předchozí deklarace za jejím posledním tokenem, a u parametru v případě, kdy se nachází za ním na samostatném řádku před čárkou či uzavírací závorkou. Parametr totiž nejprve čte dokumentační komentář za sebou, protože právě tam čte dokumentaci parametru PHP 8.6, a teprve když chybí, vezme komentář před sebou. Metoda `hasCommentUpTo()` si hlídá, na co se ptá: tokeny z různých souborů nebo druhý token umístěný před prvním vyvolají výjimku `InvalidArgumentException`, token bez souboru pak `LogicException`. Kdyby totiž na neplatný dotaz odpověděla "žádný komentář", nástroj chránící komentáře by je mohl omylem smazat. Předání téhož tokenu dvakrát představuje prázdný interval.
+
+Tabulátor se do šířky řádku započítává jako posun k nejbližší zarážce stylu kdekoliv na řádku, nejen v odsazení, a stejným způsobem počítá i `getVisualColumn()`. Jakýkoliv jiný znak platí za jeden, včetně širokých a kombinačních znaků. Řádek je fyzický, končí tedy každým zalomením i uvnitř víceřádkového řetězce či komentáře, a token uvozující takový řetězec se měří na řádku, kde začíná.
+
+Trivia sama odpoví na to, čím je, a komentář umí vydat svůj text bez značek:
+
+```php
+$trivia->id;                  // Trivia::Comment a další
+$trivia->text;
+$trivia->line;                // řádek v přečteném souboru, nikdy se nemění
+$trivia->inInterpolation;
+$trivia->isWhitespace();      // mezery i konec řádku
+$trivia->isLineEnding();      // konec řádku, nebo <?php, jehož text jím končí
+$trivia->isComment();         // jakýkoli komentář, dokumentační včetně
+$comment->isLineComment();    // // nebo #
+$comment->isDocComment();     // /** */
+$comment->isMultiLineComment();
+$comment->getCommentText();   // 'running total'
+```
+
+
+Zápis
+=====
+
+Trivia tokenu mají viditelnost `private(set)`, takže je lze upravovat pouze voláním metod. Text je vlastnost zděděná z `PhpToken` a jazyk ji sice nechrání, přesto ji měňte metodou `setText()`: ta indexu pozic řekne, kolik konců řádků token získal nebo ztratil, zatímco po přímém zápisu by čísla řádků za tokenem přestala odpovídat. Metody to jsou proto, že operátor `?->` nesmí stát vlevo od přiřazení, a zápis `$node->getFirstToken()?->setText('x')` se používá pořád. Trivia lze přepsat i celá najednou (`setLeadingTrivia()`, `setTrailingTrivia()`), téměř nikdy to však není potřeba: běžné úpravy obsluhují specializované metody, které pravidlo o přiřazení mezer dodrží samy.
+
+```php
+$token->setTrailingSpace(' ');        // mezera za tokenem; odmítne, když řádek končí nebo následuje komentář
+$token->ensureStartsLine("\n");     // token na vlastní řádek, konec řádku jde do koncových trivia předchozího tokenu
+$token->setBlankLinesBefore(2, "\n"); // přesně dva prázdné řádky nad tokenem, nad komentářem, který k němu patří
+$token->setIndentation("\t\t");       // odsazení řádku tokenu; token musí řádek začínat
+$token->removeTrailingWhitespace();   // mezery na konci řádku, který token končí; komentář a konec řádku zůstanou
+$token->removeTrivia($comment);       // jedna trivia, obvykle komentář, i s mezerou nebo řádkem, které by po ní zbyly
+$token->replaceTrivia($old, $new);    // výměna na místě
+$node->removeTrivia($comment);        // totéž z uzlu: hledá mezi jeho tokeny i v tokenech před ním a za ním
+$node->replaceTrivia($old, $new);
+$node->setEdgeTrivia(leading: []);    // trivia na vnějších okrajích uzlu; uzel bez tokenů je nevezme
+$node->replaceDocComment($trivia);    // dokumentační komentář uzlu
+$node->removeDocComment();
+```
+
+Metody `ensureStartsLine()` a `setBlankLinesBefore()` zapisují zakončení řádku předané v posledním argumentu, například `$style->lineEnding` daného souboru; výchozí hodnotu záměrně nemají, aby soubor s `"\r\n"` nechtěně nedostal jiný konec řádku.
+
+Tyto metody, `Indentation::set()` včetně odsazování komentářů i vše ostatní, co formátuje mezery, nejprve zkontrolují vstup, než cokoliv zapíšou. Mezera i odsazení smí obsahovat pouze mezery a tabulátory, konec řádku musí být `"\n"`, `"\r\n"` nebo `"\r"` a počet prázdných řádků nesmí být záporný, jinak volání skončí výjimkou `InvalidArgumentException`. Token uvnitř interpolace řetězce odmítnou výjimkou `LogicException`, protože mezera v něm může změnit význam řetězce (`"${a}"` a `"${a }"` nejsou totéž). Odmítnutý zásah po sobě nezanechá nic, ani změněná trivia, ani vyšší revizi. Metody `setLeadingTrivia()` a `setTrailingTrivia()` naproti tomu zapíšou, co dostanou, i do interpolace; ohlídat, aby trivia stála tam, kam by je umístil lexer, tedy aby konec řádku patřil tokenu, který řádek ukončuje, pak zůstává na vás.
+
+Samostatné metody na uzlu slouží k tomu, abyste komentář nalezený přes `$node->getInnerComments()` mohli odebrat přímo z uzlu, aniž byste museli zjišťovat, kterému konkrétnímu tokenu náleží. Metody `removeDocComment()` a `replaceDocComment()` představují specializovanou variantu této dvojice.
+
+Jednou vytvořená `Trivia` se už nemění, takže ji může sdílet více tokenů. Metoda přijímající trivia ji mezi ostatními hledá podle identity objektu; když chcete jinou, vytvoříte novou a vyměníte ji. Nový komentář vyrobí `Trivia::fromText('// fixed')`: druh pozná z textu (mezera na řádku, konec řádku, komentář, dokumentační komentář i `<?php`) a cokoliv jiného odmítne. Úpravu textu stávajícího vyřeší `$comment->withText('// fixed')`, kopie se zachovaným druhem i původní pozicí: `$token->replaceTrivia($comment, $comment->withText('// fixed'))`.
+
+Za tím vším stojí jediné pravidlo: **konec řádku uzavírající řádek tokenu patří do jeho koncových trivia, nikdy do úvodních trivia následujícího tokenu.** Pokud jej umístíte jinam, rozbijete `getTrailingSpace()` i všechno, co z něj vychází; když stavíte na `ensureStartsLine()` a `setBlankLinesBefore()`, řešit to nemusíte.
+
+Pole trivia nelze upravovat nepřímo, u tokenu kvůli viditelnosti `private(set)` a u uzlu kvůli property hooku, takže zápis `end($token->trailingTrivia)` skončí chybou; funkcím přebírajícím pole referencí proto předávejte kopii.
+
+
+Styl a odsazení
+===============
+
+`Style` je odsazovací jednotka, konec řádku a šířka tabulátoru v souboru: `new Style(indent: '    ', lineEnding: "\r\n", tabWidth: 4)`; výchozí hodnoty jsou tabulátor, `"\n"` a 4. Metoda `Style::detectLineEnding($code)` pozná, zda v kódu převažuje `"\r\n"`, nebo `"\n"`; samotné `"\r"` nedetekuje. Pomocí `withIndent()` a `withLineEnding()` odvodíte nový styl a metoda `indent($level)` vrátí odsazení dané úrovně.
+
+Třída `Indentation` nabízí sadu statických metod pro odsazení celého řádku včetně komentářů, které nad tokenem stojí na samostatných řádcích. Odsazení umí nastavit, ověřit i přepočítat:
+
+```php
+Indentation::set($token, "\t\t", "\t\t");   // odsazení řádku tokenu a komentářů nad ním; token musí řádek začínat
+Indentation::matches($token, "\t\t", "\t\t"); // mají řádek i komentáře už tohle odsazení, takže by set() nic nezměnilo?
+Indentation::shift($node, 1, $style);      // celý podstrom o úroveň, viz Úpravy stromu
+```
+
+Metoda `set()` zarovná víceřádkový komentář, jehož následující řádky začínají hvězdičkou, do podoby dokumentačního komentáře s hvězdičkami odsazenými o mezeru dále než úvodní `/*`. Jakýkoliv jiný komentář posune jako celek, takže jeho další řádky ztratí původní odsazení a převezmou nové.
+
+Další metody počítají a odpovídají na otázky:
+
+```php
+Indentation::normalize("        ", $style);   // odsazení ve znacích stylu: mezery na šířku tabulátoru v tabulátor, nebo tabulátor v jednotku stylu
+Indentation::measure("\t  ", $style);         // vizuální šířka, tabulátor na další zarážku stylu
+Indentation::advance($column, $text, $style); // sloupec, na kterém text skončí, když začne na $column
+Indentation::opensLine($token);               // je konec řádku nad tokenem trivia, takže se odsazení smí měnit?
+Indentation::opensStatement($token);          // začíná token příkaz, ve kterém stojí?
+Indentation::findTrivia($token);              // trivia, která odsazení tokenu zastupuje: jeho mezera, jinak první trivia
+```
+
+Metoda `opensLine()` vrátí `false` tam, kde je konec řádku nad tokenem textem předchozího tokenu (inline HTML, tělo heredocu, data za `__halt_compiler()`); odsazení je tam součástí obsahu. `Token::startsLine()` v takovém případě vrátí `true`, a proto jde o dvě samostatné otázky.
+
+A nakonec základ pro formátování kódu podle stromu: určení, na co daný řádek navazuje a jaké odsazení by podle konvencí měl mít:
+
+```php
+$owner = Indentation::findOwner($token);   // LineOwner, nebo null
+$owner->node;                              // nejnižší předek, kterým token nezačíná
+$owner->child;                             // jeho dítě, ve kterém token stojí: hodnota slotu, nebo seznam
+$owner->role;                              // LayoutRole toho slotu
+$owner->item;                              // co token začíná: dítě samo, nebo položka seznamu
+Indentation::infer($token, $style);        // odsazení, které by řádek začínající tokenem konvenčně měl
+```
+
+Token, kterým začíná celá větev až ke kořeni, například první příkaz v souboru, nenavazuje na žádného předka: `findOwner()` pro něj vrátí `null` a `infer()` prázdné odsazení.
+
+`LayoutRole` říká, jakou roli hraje slot při odsazování řádků, přes které se konstrukce táhne: `Content` (obsah, odsazený o úroveň), `Anchor` (stojí tam, kde konstrukce), `Closer` (uzavírá ji), `Body` (tělo struktury), `Operator`, `Branch` (větve ternáru), `Link` (článek řetězu volání) a `Case` (větve `switch`). Role jednotlivých slotů uvádí `LayoutData::Roles`; jedinou výjimku tvoří `findOwner()` pro operátor `|>`, jehož operandy dostanou místo role `Operator` roli `Link`, protože řetěz `|>` se odsazuje jako řetěz volání.

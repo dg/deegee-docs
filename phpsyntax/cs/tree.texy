@@ -1,0 +1,207 @@
+Uzly a sloty
+************
+
+.[perex]
+Z čeho se strom skládá: uzly a jejich sloty pojmenované podle role, tokeny, seznamy s oddělovači, jména i literály. A kde najdete, co který uzel nese.
+
+
+Sloty
+=====
+
+Každá konstrukce jazyka má svou třídu uzlu a každý uzel má **sloty** pojmenované podle své role, nikoliv podle textu. `IfNode` má `ifKeyword`, `openParen`, `condition`, `closeParen` a `body`; `TernaryNode` tvoří `condition`, `question`, `then`, `colon` a `else`. Párové oddělovače se vždy jmenují `open*` a `close*`, seznamy jsou v množném čísle (`statements`, `arguments`, `members`) a slot, který smí zůstat prázdný, označuje `?`. Všechny třídy sídlí v `PhpSyntax\Nodes` a jejich úplný přehled i se sloty najdete v [referenci uzlů |nodes].
+
+Slot je obyčejná vlastnost, takže z něj čtete i do něj zapisujete běžným přiřazením:
+
+```php
+$if = $file->findFirst(IfNode::class);
+$if->ifKeyword;   // Token 'if'
+$if->condition;   // ExpressionNode, třeba PropertyFetchNode
+$if->body;        // StatementNode, u složených závorek BlockNode
+
+$if->condition = $builder->expression('$order->isPaid()');
+```
+
+Za přiřazením nehledejte žádnou magii, pracuje tu property hook: uzel si novou hodnotu adoptuje, starou uvolní a změnu ohlásí indexu tokenů. Co to znamená pro trivia kolem nahrazeného uzlu, vysvětluje stránka [Úpravy stromu |mutation].
+
+Názvy slotů dané třídy vypíše konstanta `Slots`, přesně v pořadí ze zdrojáku:
+
+```php
+IfNode::Slots;   // ifKeyword, openParen, condition, closeParen, body, colon, statements, elseifs, else, endKeyword, semicolon
+```
+
+Je jich jedenáct, ačkoliv `if` má jen pět částí, a to kvůli alternativní syntaxi: zápis `if (…): … endif;` používá tutéž třídu, jen místo `body` obsadí sloty `colon`, `statements`, `endKeyword` a `semicolon`. Sloty, které daná varianta nevyužije, zůstávají `null`.
+
+Děti uzlu vrací metoda `getChildren()` v pořadí ze zdrojáku; sloty s `null` vynechá, ale prázdný seznam (třeba `elseifs` u `if` bez `elseif`) mezi dětmi najdete. Je to jediná cesta, jak se k dětem dostat: uzel schválně není iterovatelný, aby existoval jediný způsob a vracel obyčejné pole. Jedinou výjimku tvoří seznamy, viz níže.
+
+```php
+foreach ($class->getChildren() as $child) {
+	// PlainNodeList (attributes), ModifiersNode, Token 'class', IdentifierNode, Token '{', PlainNodeList (members), Token '}'
+}
+```
+
+Dvě pravidla, která vás ušetří překvapení:
+
+- **Tělo řídicí struktury je `StatementNode`**, nikoliv nutně blok: `if ($a) return;` nese v `body` přímo `ReturnNode`. Se složenými závorkami jde o `BlockNode` se seznamem `statements`.
+- **`else if` je `ElseNode`, jehož tělem je `IfNode`**; naproti tomu `elseif` je `ElseifNode`. Třídy, rozhraní, traity i výčty představují různé uzly (`ClassNode`, `InterfaceNode`, `TraitNode`, `EnumNode`), ale všechny včetně anonymní třídy implementují `ClassLikeNode`, které garantuje `$name` (u anonymní třídy `null`) a `$members`. Podobně `FunctionLikeNode` zaručuje `$openParen`, `$parameters`, `$closeParen` a `$returnType` pro funkci, metodu, closure, arrow funkci i hook; u hooku, který je nemá, zůstávají `null`. Closure a arrow funkce, tedy funkce zapsané formou výrazu, navíc sdílejí `AnonymousFunctionNode` se slotem `$staticKeyword`. Všechna tato rozhraní můžete využít jako filtr v `find()`. Stejně funguje `AttributeAwareNode`: nabízí `$attributes` všem deklaracím, které smějí nést atributy (tedy členům, konstantám, případům výčtu i parametrům), a protože z něj `ClassLikeNode` i `FunctionLikeNode` dědí, platí to i pro všechny třídy a funkce. Když v kódu žádný atribut nestojí, zůstane seznam prázdný.
+
+Uzly, seznamy i rozhraní uzlů patří knihovně. Vlastní třídu, která by uzel či seznam dědila nebo rozhraní uzlu implementovala, knihovna nepodporuje a rozhraní uzlů navíc může v nové verzi získat další člen.
+
+
+Tokeny
+======
+
+Listy stromu tvoří objekty `Token`: nesou druh (`id`), text (`text`) a dvě pole trivia, úvodní a koncové. `Token` rozšiřuje nativní `PhpToken` a jeho druhem je id, které tokenu přiřadí tokenizér PHP. Pojmenované druhy představují konstanty třídy `Token` s hodnotou odpovídající konstantě `T_*` (`Token::Variable` je `T_VARIABLE`, dalšími příklady jsou `Token::DoubleArrow` nebo `Token::If`), zatímco jednoznakový token má za druh ordinální hodnotu znaku (`ord(';')`). Výjimkou v pojmenování jsou `Token::ClassKeyword` a `Token::NamespaceKeyword`, protože název konstanty `class` si PHP rezervuje pro `::class` a od verze 8.6 totéž platí i pro `namespace`. Na druh i text se ptá metoda `is()`, které můžete předat i pole, pokud vyhovuje více hodnot:
+
+```php
+$token->is(Token::Variable);     // druh
+$token->is(ord(','));            // druh jednoznakového tokenu
+$token->is(['(', '[']);          // text, kterýkoli z nich
+```
+
+Hodnoty druhů se mezi verzemi PHP liší, proto druh porovnávejte s konstantou a nikdy jej neukládejte ani nepište jako číslo. Druhy, pro které PHP žádný token nemá, nesou nulovou nebo zápornou hodnotu: `Token::EndOfFile` na konci souboru a `Token::HaltCompilerData` pro data za `__halt_compiler()`. Záporný druh má i token novější syntaxe, kterou lexer na starším PHP emuluje, například `Token::Pipe` pro `|>` před PHP 8.5. Název druhu pro textový výpis vrátí `$token->getTokenName()`, zděděný z `PhpToken`.
+
+Metoda `is()` s textovým argumentem porovná text kteréhokoliv tokenu, a to včetně obsahu řetězců: v řetězci `"{$a},{$b}"` je čárka mezi interpolacemi samostatným tokenem obsahu řetězce s textem `,`. Když procházíte všechny tokeny souboru, ověřujte raději druh přes `is(ord(','))`, jinak se trefíte i do vnitřku řetězců, inline HTML nebo těla heredocu. U slotu, kde obsah předem znáte (třeba u operátoru binární operace), se text čte lépe a znamená totéž. Text tokenu odpovídá přesně tomu, co stálo ve zdrojáku, a to i tam, kde PHP do tokenu počítá mezery: přetypování `( int )`, inline HTML i obsah heredocu.
+
+<div class=note>
+**Proč zrovna `PhpToken`.** `Token` i `Trivia` dědí z nativní třídy `PhpToken`, což zní přirozeně: koneckonců jde o tokeny PHP. Kdybychom ale navrhovali API na zelené louce, dědičnosti bychom se vyhnuli, protože předek přinesl dvě věci, které bychom sami pojmenovali i ohlídali jinak. Zvítězila rychlost. `PhpToken::tokenize()` vytváří instance třídy `Token` přímo v C, takže lexer nemusí pro každý PHP token skládat další objekt. Vlastní třída v našich měřeních zpomalila parsování o 5 %, a za to nám o chlup čistší API nestálo; možná jsme jen příliš velcí puntičkáři. Připomíná to zařízený byt: nastěhujete se hned a levně, jen nábytek už někdo rozestavil po svém. Za ten nábytek se musíme omluvit hned dvakrát:
+
+- **`$line` a `$pos` znamenají původní pozice**, nikoliv ty aktuální. Správně by se jmenovaly `originalLine` a `originalOffset`, jenže názvy jim určil `PhpToken` a dceřiná třída na tom nic nezmění. Předponu si proto musely vzít aktuální pozice (`getCurrentLine()`, `getCurrentColumn()` a `getCurrentOffset()`), takže holé jméno značí "jak to bylo". Token či trivia, které v původním zdrojáku nebyly, mají v obou vlastnostech `-1`, nikoliv `null`.
+- **Jazyk nehlídá `$text`.** PHP sice dceřiné třídě dovolí pověsit na zděděnou vlastnost hook, jenže nativní kód `PhpToken` o něm neví a čte i zapisuje kolem něj: objekt by pak měl texty dva a `__toString()` by vracel jiný řetězec než `$token->text`. Ochranu proto nahrazuje dohoda: text tokenu měňte jen metodou `setText()`, která o změně informuje index pozic, a namísto úpravy trivia si metodou `withText()` vezměte její upravenou kopii.
+
+Ze zděděných metod se hodí `is()` a `getTokenName()`. Pozor jen na zděděné `Token::tokenize()`: vrací surové PHP tokeny s mezerami a komentáři jako samostatnými kusy, zatímco tokeny knihovny s trivia dává `Lexer::tokenize()`.
+</div>
+
+
+Seznamy
+=======
+
+`PlainNodeList<T>` představuje seznam bez oddělovačů (příkazy, členy třídy, skupiny atributů), zatímco `SeparatedNodeList<T>` slouží pro seznamy s oddělovači mezi položkami (parametry, argumenty, prvky pole, importy) a pamatuje si i samotné oddělovače včetně případné koncové čárky. Oba rozšiřují `NodeList<T>`, což je typ, po kterém sáhnete ve chvíli, kdy na konkrétní variantě nezáleží. Seznam se chová jako kolekce, takže jej můžete přímo procházet, počítat i indexovat:
+
+```php
+$args = $call->arguments->items;
+$args[0];                       // první argument; index mimo seznam je OutOfRangeException, $args[5] ?? null se ptá
+$args->getItems();              // list<ArgumentNode|VariadicPlaceholderNode|ArgumentPlaceholderNode>, když potřebujete pole
+$args->getSeparators();         // list<Token>, čárky
+$args->hasTrailingSeparator();  // koncová čárka
+$args->getTrailingSeparator();  // a její token, nebo null
+count($args);
+$args->isEmpty();
+$args->indexOf($item);
+
+foreach ($args as $arg) {
+	// průchod je snímek, seznam se smí během něj měnit
+}
+```
+
+Seznam uchovává položky ve vlastním úložišti, takže je měníte jen jeho metodami (`append()`, `insert()`, `insertAfter()`, `insertBefore()`, `removeItem()`); přímý zápis `$args[0] = …` vyvolá výjimku, a díky tomu má seznam o svém obsahu neustále přehled. Sousedy položky v seznamu vrátí `$node->getNextSibling()` a `getPreviousSibling()`, na obou koncích pak `null`; pro uzel mimo seznam vyhodí obě metody výjimku. Prázdné místo mezi dvěma čárkami destrukturace (`[, $b] = …`) zastupuje `SkippedArrayItemNode`, aby měl seznam položku na každé pozici. Samotná destrukturace, ať už zapsaná jako `list(…)` nebo `[…]`, tvoří `DestructuringNode`.
+
+Modifikátory (`public static readonly`) uchovává `ModifiersNode` jako tokeny v pořadí ze zdrojáku. Co přesně znamenají, zjistíte z jeho vlastností a metody:
+
+```php
+$modifiers = $method->modifiers;
+$modifiers->visibility;           // Visibility::Public, Protected nebo Private
+$modifiers->writeVisibility;      // viditelnost pro zápis, kterou zvlášť určuje public(set) a spol.
+$modifiers->getVisibilityToken(); // token public, protected, private nebo var, null když žádný napsaný není
+$modifiers->static;               // a podobně $abstract, $final, $readonly
+```
+
+Vlastnost `$visibility` udává viditelnost, kterou člen opravdu má, takže nikdy není `null`: kde chybí zápis, platí `Public`, a totéž znamená i `var`. Zda a jak je viditelnost zapsaná, prozradí `getVisibilityToken()`. Vlastnost `$writeVisibility` představuje viditelnost pro zápis z pohledu PHP: hodnotu určenou přes `public(set)`, `protected(set)` či `private(set)`, u veřejného `readonly` pak `Protected` (protože jej PHP čte jako `protected(set)`), a jinak odpovídá `$visibility`. Podobně jako `$readonly` čte i `$writeVisibility` jen samotné modifikátory, takže u vlastnosti třídy deklarované jako `readonly class` s `readonly` nepočítá. Když tedy zjišťujete, zda parametr konstruktoru deklaruje vlastnost, ptejte se na `ParameterNode::$promoted`, nikoliv na viditelnost: vlastnost totiž zavádí i parametr se samotným `readonly` nebo `private(set)`.
+
+Slot, v němž seznam sedí, se jmenuje podle svého obsahu: `statements`, `members`, `parameters`, a kde by název jen opakoval jméno uzlu, prostě `items`. Argumenty volání tak najdete pod `$call->arguments->items`, nikoliv `$call->arguments->arguments`.
+
+
+Jména
+=====
+
+`NameNode` představuje jméno třídy, funkce, konstanty nebo jmenného prostoru; tvoří jej jediný token, a to včetně klíčových slov, která gramatika na daném místě připouští (`static`, `array`, `readonly`). O svém významu prozradí víc než jen prostý text:
+
+```php
+$name->text;        // 'App\Model\Order', jak je zapsané
+$name->form;        // NameForm::Unqualified, Qualified, FullyQualified, Relative
+$name->parts;       // ['App', 'Model', 'Order']
+$name->shortName;   // 'Order'
+$name->symbolKind;  // SymbolKind::ClassLike, Function nebo Constant podle místa ve stromu
+$name->isKeyword();
+$name->isDeclaration();   // zavádí jméno symbol (use, namespace), místo aby na něj odkazovalo?
+$name->isReference();     // odkazuje na symbol, který má smysl překládat?
+$name->equals('App\Model\Order');
+```
+
+Vlastnost `text` lze přepisovat a představuje nejkratší cestu ke změně jména: `$call->name->text = 'count'` jméno přetokenizuje na nové a všechno kolem ponechá beze změny. Nové jméno mimo strom vytvoříte přes `NameNode::fromText('Nette\Utils\Strings')`, jméno členu pak pomocí `IdentifierNode::fromText('render')`.
+
+Role se odvozuje z pozice ve stromu: tentýž řetězec `Foo` znamená třídu za `new`, v typu, za `extends`, `instanceof` nebo před `::`, funkci před `(` a konstantu pouze v roli samostatného výrazu (`$x = Foo;`). Třídy i jmenné prostory vede PHP v jediné tabulce jmen, takže obojí nese označení `ClassLike`; zápis `use Foo;` totiž současně zavádí třídu `Foo` i prefix `Foo\Bar` a z kódu je nelze odlišit. Co jméno skutečně znamená včetně importů a jmenného prostoru, odhalí až analýza `NameResolver`, viz [Analýzy |analyses].
+
+Role však prozrazuje pouze příslušnou tabulku jmen, nikoliv to, zda zápis na nějaký symbol skutečně odkazuje. K tomu slouží `isReference()`, které vrátí `false` ve třech situacích: když jméno symbol teprve zavádí (`use`, `namespace`), když pojmenovává vestavěný typ na místě typu (`int`, `array`), nebo když jde o `self`, `static` či `parent` na místě třídy, protože ta zastupují konkrétní třídu jen tam, kde jsou napsaná. Klíčové slovo na místě jména naproti tomu referencí je: `readonly(...)` volá funkci s tímto názvem. Právě na to se zeptejte dřív, než jméno předáte resolveru, viz [Analýzy |analyses#NameResolver].
+
+`IdentifierNode` představuje jméno členu, návěští, hooku nebo aliasu (`->name`, `::CONST`, `as Alias`) a tvoří jej také jediný token, i když jde o rezervované slovo. Slot pro jméno nese označení `name`, takže text typu přečtete jako `$type->name->text`. K porovnání se jménem slouží metoda `equals()`, která podle pozice ve stromu ví, zda PHP ignoruje velikost písmen: u metody, funkce a třídy ano, u vlastnosti, konstanty a návěští nikoliv.
+
+Jméno lze zapsat i výrazem (`$a->$b()`, `A::{$name}`), a proto uzel se jménem nabízí vlastnost `$plainName`: vrátí jméno jako řetězec, případně `null`, pokud jde o výraz. Najdete ji u proměnné, přístupu k vlastnosti i ke statické vlastnosti, volání metody i statické metody a u konstanty třídy; u proměnné a statické vlastnosti vrací jméno bez znaku dolaru. Zda jde o vlastnost či metodu na `$this`, ověří u přístupu k vlastnosti i u volání metody `isOfThis()`, ať je zapsaná přes `->`, nebo přes `?->`.
+
+Roli jména i citlivost metody `equals()` na velikost písmen určuje pozice uzlu ve stromu. Po vyjmutí ze stromu uzel tuto informaci ztratí a odpojené jméno se vždy chová jako třída; vše potřebné si proto přečtěte ještě před jeho přesunem. Totéž platí pro položku `use`, která druh importu (třída, funkce, konstanta) i prefix skupiny zná pouze ze svého nadřazeného příkazu; položku proto do skupiny nepřesouvejte jako uzel, ale zapište ji znovu přes `UseNode::addImport()`.
+
+
+Skaláry
+=======
+
+Literály uchovávají text přesně tak, jak byl zapsán, a hodnotu, kterou představují, vrátí metoda `toValue()`:
+
+```php
+$int->token->text;   // '0o755'
+$int->toValue();     // 493
+$int->base;          // 8
+
+$string->token->text;   // '"a\nb"'
+$string->toValue();     // "a\nb" se skutečným koncem řádku
+$string->quote;         // '"'
+```
+
+Pro zápis hodnoty slouží metoda, protože přebírá dva parametry současně: samotnou hodnotu a volitelně uvozovku, do které se má uzavřít. Escapování vyřeší uzel za vás:
+
+```php
+$string->setValue("x'y", "'");           // 'x\'y'
+StringNode::fromValue("it's", '"');      // nový uzel: "it's"
+StringNode::fromValue('plain');          // 'plain'
+```
+
+Co metoda `fromValue()` zapíše, to `toValue()` zase přečte; na to dohlížejí testy knihovny. Holé jméno offsetu v interpolaci (`"$row[label]"`) není `StringNode`, ale `UnquotedStringNode`, aby `StringNode` znamenal jednu věc a `$quote` bylo vždycky `'` nebo `"`.
+
+U heredocu se nejprve zeptejte přes `hasInterpolation()`, teprve potom můžete číst jeho `toValue()`. Vrácená hodnota představuje tělo zbavené odsazení koncového návěští a až poté v něm proběhne zpracování escape sekvencí, přesně podle pravidel PHP: odsazení se totiž vztahuje k řádkům zdrojového kódu, zatímco zalomení vytvořené přes `\n` řádek zdrojáku netvoří a žádné odsazení se z něj neodečítá. Interpolovaný řetězec tvoří samostatný uzel složený z jednotlivých částí.
+
+
+Importy
+=======
+
+Příkaz `use` obsluhuje jediná třída `UseNode`, bez ohledu na konkrétní zápis. Skupinová varianta (`use App\{A, B};`) představuje pouze jinou formu téhož příkazu, nikoliv odlišný uzel, takže má navíc obsazené sloty `prefix`, `backslash`, `openBrace` i `closeBrace` a na dotaz `isGroup()` odpoví `true`. Každá položka přitom přesně ví, co doopravdy importuje a o jaký druh jde, přestože prefix i klíčové slovo `function` leží o úroveň výš:
+
+```php
+$use->symbolKind;           // SymbolKind::ClassLike, Function nebo Constant
+
+foreach ($use->items as $item) {
+	$item->fullName;        // 'App\A', i u skupinového zápisu
+	$item->symbolKind;      // vlastní druh, jinak druh příkazu
+	$item->getStatement();  // UseNode, ke kterému patří
+}
+```
+
+**Význam položky určuje její nadřazený příkaz**, a to včetně případného prefixu skupiny. Položky proto mezi příkazy nepřesouvejte, ale pište je znovu metodou `addImport()`: ta položku připojí ke stávajícímu příkazu a zformátuje ji tak, jak je v něm zvykem, tedy plným jménem u prostého importu a relativně k prefixu uvnitř skupiny:
+
+```php
+// use App\Model\Item;
+$use->addImport('App\Model\Order');            // use App\Model\Item, App\Model\Order;
+$use->addImport('App\Model\Cart', 'Basket');   // use App\Model\Item, App\Model\Order, App\Model\Cart as Basket;
+
+// use App\Model\{Item};
+$group->addImport('App\Model\Order');          // use App\Model\{Item, Order};
+```
+
+Nový samostatný příkaz `use` sestavíte stejně jako jakýkoliv jiný příkaz přes `$builder->statement()` a zařadíte jej do seznamu příkazů, viz [Úpravy stromu |mutation#Seznamy].
+
+Pokud jméno pod prefix skupiny nezapadá, vyhodí metoda výjimku, místo aby zapsala import, který znamená něco jiného. Bez třetího parametru s indexem se nová položka zařadí na konec seznamu.
+
+Opačný směr představuje `$item->remove()`. Položku odebere jako kterýkoliv jiný uzel, a pokud v příkazu zůstala sama, odstraní rovnou celý příkaz i s jeho řádkem, protože prázdný `use` nedává v kódu smysl.
+
+
+Kořen
+=====
+
+Kořenem stromu je `FileNode`: jeho slot `statements` nese všechny příkazy souboru, přičemž příkazy za `namespace App;` leží vnořené v uzlu `NamespaceNode`, takže každý jmenný prostor má své příkazy přímo jako potomky. Posledním tokenem souboru je vždy `EndOfFile` s prázdným textem, na kterém visí vše za posledním řádkem kódu, tedy prázdné řádky i komentáře pod ním. Komentář na řádku posledního příkazu naproti tomu patří podle pravidla o trivia přímo k danému příkazu. Číslo `FileNode::$revision` se zvedne při každé úpravě stromu a hodí se k ověření, že ke změně došlo, nikoliv k počítání úprav.

@@ -1,0 +1,317 @@
+Úpravy stromu
+*************
+
+.[perex]
+Jak strom upravovat tak, aby zůstal konzistentní a vytištěný soubor se změnil jen tam, kde jste na něj sáhli: zápis do slotu, nahrazení a odstranění uzlu, výraz mezi operátory i uvnitř řetězce, práce se seznamy, vkládání nového kódu, tokeny a typy.
+
+
+Zápis do slotu
+==============
+
+Slot je vlastnost s property hookem, takže do něj zapisujete obyčejným přiřazením:
+
+```php
+$if->condition = $builder->expression('$order->isPaid()');
+$node->replaceChild($old, $new);
+```
+
+Nový kód tady i v dalších ukázkách vyrábí `$builder`, instance `PhpSyntax\Builder`; jak na to, vysvětluje stránka [Nové uzly |builder].
+
+Hook se postará o to, co byste jinak museli hlídat sami: odmítne hodnotu, která už rodiče má, novou adoptuje, starou uvolní a změnu ohlásí indexu tokenů, který udržuje pořadí, řádky a sloupce. Hodnotu, která do slotu vůbec nepatří, odmítne ještě dříve typ vlastnosti.
+
+Pokud zápis hodnotu odmítne, udělá to dřív, než se ve stromu cokoliv pohne. Když zapisujete více hodnot najednou, například položky i s oddělovačem, zkontroluje zápis všechny předem. Odmítne i oddělovač vytažený z vkládané položky, protože by stál ve dvou seznamech současně. Po výjimce proto cílový strom i původní fragment zůstanou ve stejném stavu jako předtím, včetně okolních trivia, a po neúspěšné změně se nemusíte zotavovat.
+
+Uzel patří právě jednomu stromu, a když vložíte takový, který už rodiče má, skončí to výjimkou. Pomůže `clone`: vytvoří hlubokou kopii bez rodiče a tu už vložit můžete. Výjimkou skončí i pokus zapsat uzel sám do sebe nebo do některé z jeho částí, protože by vznikl cyklus.
+
+Z tohoto pravidla ale existují dvě výjimky, které vám ušetří spoustu klonování. První: **zapisovaná hodnota smí mít rodiče, pokud leží uvnitř hodnoty, kterou zápis právě uvolňuje.** Takový podstrom ze stromu stejně odchází, takže si z něj kousek vytáhnout smíte:
+
+```php
+$paren->replaceWith($paren->expression); // závorky pryč, výraz zůstane; jestli smí, řekne isRedundant()
+$assign->expression = $binary->right;    // z výrazu si nechám jen pravou stranu
+```
+
+A druhá: **hodnota smí mít rodiče i tehdy, když celý strom, v němž leží, nemá kořen ve `FileNode`.** To platí pro naparsovaný fragment i pro uzel, který jste ze souboru už vyjmuli. Žádný index se tam rozejít nemůže, takže si z takového podstromu můžete brát, co potřebujete:
+
+```php
+$call->replaceWith($replacement);      // staré volání je teď mimo soubor
+$replacement->object = $call->object;  // a tak si z něj vezmu, co potřebuju
+```
+
+Co z takového podstromu zbyde, je odpad, ne stavební materiál: pořád totiž ukazuje na vyjmutý uzel, a proto ho už nikam znovu nevkládejte. Kdyby se do souboru přesto dostal, ohlásí to index hned při prvním dotazu na pozici nebo na sousední token výjimkou `<Class> stands in the file twice: a write took it out of a subtree that entered the file afterwards; a clone keeps it in both places.` Tisk se indexu neptá, takže takový soubor vytiskne s uzlem na dvou místech. V ojedinělých případech přijde výjimka až po zápisu: `replaceWith()` se po výměně ptá na sousední tokeny kvůli kontrole švů, a když takový odpad vloží, vyhodí výjimku samo, jenže v té chvíli už je strom pozměněný.
+
+Vyjmutý uzel si s sebou nese trivia z původního místa, přesně jako klon. Než ho vložíte jinam, vyčistěte mu okraje: `$node->setEdgeTrivia([], [])`.
+
+Kde chybí hook, hlídá pravidla většinou samotný jazyk: trivia tokenu jsou `private(set)` a mění se jeho metodami ([Trivia |trivia#Zápis]), položky seznamu tvoří vlastní úložiště seznamu, čtou se indexem, přes `foreach` nebo metodou `getItems()` a mění se jen metodami seznamu, a `parent` uzlu je `protected(set)`, takže ho zapisuje pouze strom. Dvě věci jazyk nehlídá: text tokenu je veřejná vlastnost zděděná z `PhpToken` a mění se pouze metodou `setText()`, a `parent` tokenu je veřejný, aby ho uzel mohl nastavit bez volání metody, ale zapisovat do něj smí jen strom. Typ položky seznamu PHP také nekontroluje, existuje pouze v phpDocu: `append()` přijme libovolný uzel, takže do argumentů volání patří `ArgumentNode`, nikoliv holý výraz, a to hlídá až PHPStan.
+
+
+Nahradit a odstranit
+====================
+
+```php
+$node->replaceWith($other);
+$node->remove();
+$node->remove(CommentPolicy::Drop);
+$node->remove(mergeBlankLines: true);
+$block->unwrap();
+```
+
+Mezi přiřazením do slotu a voláním `replaceWith()` je rozdíl, kterého si všimnete až v diffu: **`replaceWith()` zachová trivia kolem původního uzlu, přiřazení nikoliv.**
+
+```php
+$ternary->condition = $builder->expression('$a !== []');
+// $x = $a !== []? 'yes' : 'no';
+
+$ternary->condition->replaceWith($builder->expression('$a !== []'));
+// $x = $a !== [] ? 'yes' : 'no';
+```
+
+Uzel z builderu má okraje prázdné, takže přiřazením přijdete o mezeru, která patřila původnímu uzlu. Přiřazení proto používejte tam, kde slot plníte poprvé nebo kde si trivia řídíte sami; všude jinde sáhněte po `replaceWith()`.
+
+Když uzel nahradíte uzlem bez tokenů, například příkazy souboru prázdným seznamem, trivia kolem původního uzlu nezmizí. Připadnou tokenům po obou stranách tak, jak by je tam umístil lexer: předchozí token získá to, co patří na konec jeho řádku, a následující všechno ostatní, včetně `<?php`. Kde po stranách žádný token nestojí a trivia by neměla kam jít, odmítne `replaceWith()` změnu výjimkou dřív, než cokoliv zapíše.
+
+Zápis hodnoty, která už na daném místě je, neudělá nic. Shodný text, stejná trivia, stejné jméno ani stejný operátor strom nezmění, takže obecná transformace, která uzel jen vrátí, nic nezneplatní.
+
+Metoda `replaceWith()` navíc hlídá švy. Když nový uzel končí těsně u tokenu, se kterým by ho lexer spojil do jediného tokenu, vloží mezi ně mezeru:
+
+```php
+// echo 'a'.$n;
+$var->replaceWith($builder->expression('119'));
+// echo 'a'. 119;     bez té mezery by z '.' a '119' bylo číslo .119
+```
+
+Zjišťuje to metodou `Lexer::canAdjoin($left, $right)`, která říká, zda smí dva texty tokenů stát těsně vedle sebe. Zeptejte se jí sami pokaždé, když mezeru mezi tokeny naopak odstraňujete: bez mezery se z `- -$a` stane `--$a`, tedy dekrementace. Zápis do slotu přiřazením švy nehlídá, protože v něm si trivia řídíte sami.
+
+Metoda `remove()` odstraní položku seznamu i s jejím oddělovačem a s tím, co na něm visí: uzel, který stál na řádcích sám, vezme tyto řádky s sebou, jinak okolní mezera zůstane a po čárce nezbude mezera navíc. Komentáře uvnitř odstraňovaného uzlu se podle `CommentPolicy` přesunou k následujícímu tokenu (výchozí chování), k předchozímu, nebo se zahodí; komentář se v žádném případě neztratí potichu. Komentář na začátku řádku vezme s sebou i své odsazení, takže po volbě `Drop` nezůstane řádek s osamoceným tabulátorem.
+
+Prázdné řádky nad odstraněným uzlem i pod ním ve výchozím stavu zůstanou a sečtou se do jednoho rozestupu. Chcete-li zachovat původní rozestup, předejte `mergeBlankLines: true`:
+
+```php
+class A
+{
+	public $a;
+
+	public $b;
+
+
+	// c
+	public $c;
+}
+```
+
+Po odstranění `public $b;` zůstanou mezi `public $a;` a komentářem tři prázdné řádky, s volbou `mergeBlankLines` jen jeden. Ze dvou rozestupů, mezi kterými uzel stál, zůstane ten menší, počítaný nad komentáři, které uzel přenechal následujícímu tokenu. U první a poslední položky seznamu zůstane rozestup směrem k okraji, tedy za otevírací závorkou či `<?php`, případně před zavírací závorkou, takže odebrání člena nezmění začátek ani konec třídy. Prázdné řádky mezi komentářem nad odstraňovaným uzlem a uzlem samotným zůstanou pod komentářem, takže komentář oddělený od uzlu prázdným řádkem zůstane stejně oddělený i od následujícího kódu; pod poslední položkou jich ale nezůstane víc, než kolik činí sloučený rozestup. Ke sloučení dochází jen tam, kde uzel i token za ním začínají nový řádek: uzel sdílející řádek s jiným žádné vlastní rozestupy nemá. Konec řádku se zapíše stejně jako v nejbližších trivia, takže soubor s CRLF zůstane CRLF.
+
+Metoda `BlockNode::unwrap()` vyjme příkazy z bloku umístěného mezi příkazy a vloží je na jeho místo. Složené závorky odstraní stejně jako `remove()` a komentář, který na nich visel, přejde k dalšímu tokenu. Z tohoto kódu:
+
+```php
+$a;
+{ // start
+	$b;
+	$c;
+}
+$d;
+```
+
+vytvoří `$block->unwrap()` tento:
+
+```php
+$a;
+// start
+	$b;
+	$c;
+$d;
+```
+
+Příkazy si ponechají svá trivia včetně odsazení; o úroveň zpět je posune [`Indentation::shift()` |#Posun odsazení]. Blok, který tvoří tělo řídicí struktury, `unwrap()` odmítne výjimkou, protože tělo se mění zápisem do slotu. Odmítne i blok, jehož závorka sousedí se zavíracím tagem `?>` nebo s inline HTML: cokoliv stojí za nimi, tvoří výstup skriptu, a mezera, kterou by po sobě závorky zanechaly, by se vypsala.
+
+Metoda `remove()` odstraní položku importu i s celým příkazem `use`, pokud v něm zůstala jako jediná, viz [Importy |tree#Importy].
+
+
+Výraz místo výrazu
+==================
+
+Výraz vkládaný mezi operátory představuje zvláštní případ: operátory mají své priority a přiřazení do slotu i `replaceWith()` zapisují to, co dostanou, doslova. Strom pak sice drží zadanou hodnotu, jenže po vytištění a novém naparsování by dopadl jinak: zápis `$binary->right = $builder->expression('$c + $d')` pod operátorem `*` vytiskne `$a * $c + $d`, a to PHP přečte jako součet se součinem na levé straně. Že se výraz po vytištění naparsuje zpět do stejného stromu, garantuje pouze `replaceWithExpression()`. Bez něj vzniká celá třída skrytých chyb měnících význam kódu:
+
+```php
+// $s = ucfirst($a ?? $b) . 'x';   a z toho volání chceme jen jeho argument
+$call->replaceWith($operand);
+// $s = $a ?? $b . 'x';            což PHP čte jako $a ?? ($b . 'x')
+```
+
+Metoda `ExpressionNode::replaceWithExpression()` udělá totéž, ale ponechá závorky kolem nového výrazu všude tam, kde je metoda [`isRedundant()` |traversal#Otázky, které si klade každý nástroj] neoznačí za zbytečné:
+
+```php
+$call->replaceWithExpression($operand);
+// $s = ($a ?? $b) . 'x';
+```
+
+Jak mezi nimi volit: po `replaceWith()` sáhněte tam, kde je dané místo ohraničeno oddělovači, tedy u argumentu volání, větve `match` nebo operandu příkazu `return`. Metodu `replaceWithExpression()` použijte všude tam, kde je dané místo operandem operátoru nebo se k němu přistupuje přes `->`, `[]`, `()` a `::`.
+
+Nejvíc to bolí u šablon operátorů, protože chybný výsledek je stále platným PHP kódem a nikdo si ho nevšimne. Dosadit `$a ?? $b` do `0 |> ucfirst(...)` obyčejným `replaceWith()` dá `$a ?? $b |> ucfirst(...)`, a to PHP čte jako `$a ?? ($b |> ucfirst(...))`.
+
+Rozhodnutí závisí na místě, kde uzel stojí, takže `replaceWithExpression()` funguje i v odpojeném fragmentu. Vždy se však vztahuje k tomuto jednomu místu. Místo, jehož slot má užší typ a závorky nepřijímá, dostane výraz bez nich.
+
+Jméno člena nebo proměnné zapsané holou proměnnou, tedy `$m` v `$o->$m`, `$$m` nebo `A::$m()`, přijme proměnnou opět v holé podobě a jakýkoliv jiný výraz obalí složenými závorkami, protože jedině tak ho gramatika přečte jako výraz:
+
+```php
+// $o->$m;
+$fetch->name->replaceWithExpression($builder->expression('$a . "b"'));
+// $o->{$a . "b"};
+```
+
+Pokud metoda hodnotu odmítne, udělá to dřív, než cokoliv změní. Chcete-li provést kontrolu předem, aniž by se cokoliv pohnulo, poslouží metoda `checkReplaceWithExpression()`: je to `replaceWithExpression()` nanečisto, které vyhodí přesně tu výjimku, jakou by vyvolal samotný zápis. Zápis ji sám spouští jako první, takže se obě odpovědi nemohou rozejít.
+
+
+Výraz v řetězci
+===============
+
+Uvnitř řetězce v uvozovkách, heredocu nebo příkazu v obrácených apostrofech nerozhodují priority operátorů, ale gramatika interpolace, a `replaceWithExpression()` se jí přesně drží. Holá část řetězce (`"x $a y"`) a začátek výrazu ve složených závorkách `{$...}` přijmou pouze výraz, pro který [`canStandInString()` |traversal#Otázky, které si klade každý nástroj] vrátí `true`, tedy proměnnou a řetěz navazující přes `[]`, `->`, `::` a volání. Jakýkoliv jiný výraz metoda odmítne výjimkou `InvalidArgumentException` dřív, než cokoliv změní.
+
+Ve složených závorkách zapíše výraz přesně tak, jak je. Na holém místě jej ponechá holý tam, kde ho řetězec přečte stejně, a v ostatních případech jej vloží do nových složených závorek:
+
+```php
+// "x $a y", každý řádek nad původním kódem
+$a->replaceWithExpression($builder->expression('$b->c'));    // "x $b->c y"
+$a->replaceWithExpression($builder->expression('$b[0]'));    // "x {$b[0]} y"
+$a->replaceWithExpression($builder->expression('$x + 1'));   // InvalidArgumentException
+```
+
+Zápis `$b[$i]` by zůstal holý, `$b[0]` nikoliv: číslo nebo slovo se jako index v holém zápisu zapisuje jinak než ve výrazu, například `"$row[label]"` bez uvozovek. Místo uvnitř holé části, třeba `$a` v `"$a->b"`, si holý tvar ponechá pouze pro prostou proměnnou; jakýkoliv jiný výraz promění celou část ve tvar `{$...}`, takže dosazení `$x[0]` na místo `$a` vytvoří `"{$x[0]->b}"`. Na ostatních místech ve složených závorkách a ve tvaru `${výraz}` smí stát libovolný výraz, v případě potřeby v závorkách, stejně jako kdekoliv jinde.
+
+Dvě místa metoda odmítne za všech okolností: název ve tvaru `${name}`, protože výraz by v něm představoval proměnnou proměnné, a složené závorky bezprostředně následující za neescapovaným dolarem v textu (`"$$a"`), jež by se přečetly jako `${`. Trivia, která výraz do řetězce přinese, získají příznak `inInterpolation`, takže je formátovací metody nechají na pokoji, viz [Trivia |trivia#Komu patří mezera].
+
+
+Seznamy
+=======
+
+```php
+$stmts->append($stmt);
+$stmts->insert($index, $stmt);
+$stmts->insertAfter($return, $stmt);  // hned za položku, která v seznamu je
+$stmts->insertBefore($return, $stmt);
+$stmts->removeItem($stmt);
+
+$args = $call->arguments->items;      // SeparatedNodeList, ne ArgumentListNode se závorkami
+$arg = $builder->fragment(ArgumentNode::class, '$c');
+$args->append($arg);                  // oddělovač se odvodí z existujících, nebo ', '
+$args->insert(0, $builder->fragment(ArgumentNode::class, '$first'));
+$args->setTrailingSeparator(null);    // pryč s koncovou čárkou
+$args->setTrailingSeparator(Token::fromText(','));   // a zase zpátky
+```
+
+Třída `SeparatedNodeList` si oddělovače spravuje sama: při vložení odvodí chybějící čárku z těch, které už v seznamu jsou (nebo použije `, ` u jednořádkového seznamu), a ve víceřádkovém seznamu přidělí položce odsazení jejího souseda. Oddělovač s komentářem se však jako vzor nepoužije, protože komentář tvoří obsah a kopírováním by se zdvojil; formát se proto převezme z dalšího oddělovače. Vzorem není ani koncová čárka jednořádkového seznamu, protože stojí těsně u závorky. Oddělovač vkládaný s položkou je ten, který k ní přirozeně patří: tedy ten za ní, a u poslední položky ten před ní. Komentář za předchozí položkou tak zůstane u ní. Při odstranění platí totéž: s položkou odchází čárka za ní, u poslední položky ta před ní.
+
+Koncový oddělovač přečte `getTrailingSeparator()` a nastaví nebo odebere `setTrailingSeparator()`; prázdný seznam oddělovač nepřijímá. Oddělovač se umístí tam, kde skončila poslední položka, tedy před komentář a konec řádku, které za ní následují:
+
+```php
+// [
+// 	1,
+// 	2 // two
+// ]
+$items->setTrailingSeparator(Token::fromText(','));
+// 	2, // two
+```
+
+Výjimkou je dokumentační komentář bezprostředně za poslední položkou. Patří totiž k samotné položce (takto jej čte i metoda `getDocComment()` parametru), a oddělovač se proto zařadí až za něj: `int $b /** the b */,`.
+
+Oddělovač bez vlastních trivia převezme koncová trivia poslední položky, případně trivia oddělovače, který nahrazuje. Odebraný oddělovač přenechá své komentáře i konec řádku poslední položce, takže komentář spolu s ním nezmizí. Oddělovač s vlastními trivia si je ponechá a komentáře i konec řádku nahrazeného oddělovače následují až za nimi.
+
+Metody `removeItem()` a `remove()` se liší v tom, jak naloží s okolím. `removeItem()` vyjme položku s jejími trivia i s oddělovačem a nic dalšího neuklízí, takže s ní odejde i komentář na jejím řádku. Naproti tomu `remove()` zavolané na uzlu vezme s sebou celé řádky, na kterých stál uzel osamoceně, a komentáře přesune podle nastavení `CommentPolicy`, jak popisujeme výše. Pokud váháte, sáhněte po `remove()`.
+
+Třída `PlainNodeList` pro příkazy, kde žádné oddělovače nejsou, se chová obdobně: pokud seznam leží v souboru, přidělí položce bez vlastních trivia odsazení souseda i shodný konec řádku; v odpojeném fragmentu ji vloží tak, jak je. Vložení příkazu tak představuje jediný řádek a nic v jeho okolí nemusíte opravovat:
+
+```php
+$stmt = $builder->statement('$this->log("total");');
+$return->parent->insertBefore($return, $stmt);
+```
+
+Prázdný řádek, který už v seznamu byl (například za importy), zůstane na svém místě. Položka, která řádek uzavírá vlastním textem, tedy zavírací tag nebo inline HTML, nedostane nic, protože si konec řádku nese sama.
+
+
+Nový uzel
+=========
+
+Nový kód se nesestavuje z tokenů, vytvoří ho builder: z textu, ze šablony, do které dosadí existující uzly, nebo metodou určenou pro konkrétní konstrukci. Vrátí odpojený uzel s prázdnými okraji, připravený k okamžitému vložení:
+
+```php
+// trim($name)  →  htmlspecialchars(trim($name))
+$call->replaceWith($builder->call('htmlspecialchars', [$call]));
+```
+
+Volání `trim()` se stále nachází v souboru, takže ho builder převezme jako kopii bez okrajů a `replaceWith()` na jeho místo vzápětí dosadí nové volání. Jak builder zapisuje operátory, kde sám doplní závorky a co odmítne, popisuje stránka [Nové uzly |builder]. Závorky určené pro čtenáře kódu vytvoří `$builder->parenthesize($expr)`; ty, které vyžaduje priorita operátorů, doplní [`replaceWithExpression()` |#Výraz místo výrazu] za vás.
+
+Chcete-li zkopírovat existující uzel na jiné místo, použijte metodu `withoutEdgeTrivia()`: vytvoří hlubokou kopii bez rodiče a s prázdnými okraji. Obyčejný `clone` i vyjmutý uzel si totiž nesou úvodní trivia z původního místa, a u prvního příkazu souboru je mezi nimi i `<?php`, které by se ve výstupu objevilo dvakrát.
+
+
+Text tokenu a modifikátory
+==========================
+
+Nejmenší možnou úpravou bývá změna textu jediného tokenu a v praxi to často stačí:
+
+```php
+$call->name->text = 'count';                  // jméno; hook ho přetokenizuje
+$string->setValue('Hello', "'");              // hodnotu literálu i s uvozovkou
+$token->setText('(int)');                     // jiný zápis téhož druhu tokenu: z '(integer)'
+```
+
+Metoda `setText()` přijímá pouze jiný zápis téhož druhu tokenu: odlišnou velikost písmen, `(integer)` místo `(int)`, jiné číslo, řetězec či název. Text, který by lexer vyhodnotil jako jiný druh, odmítne výjimkou `InvalidArgumentException`: zápis `!=` namísto `!==` by v tokenu zanechal druh jednoho a text druhého. Token jiného druhu vložíte pomocí `Token::replaceWith()`; pro operátor použijte metodu `replaceOperator()` jeho uzlu, která navíc doplní závorky vyžadované novou prioritou:
+
+```php
+$token->replaceWith(Token::fromText('!=='));
+$binary->replaceOperator('!==');
+```
+
+Metoda `Token::fromText()` prožene text lexerem, takže token získá přesně ten druh, jaký by mu přidělilo PHP. Modifikátory nepředstavují sloty, ale tokeny v `ModifiersNode`, a mění se jeho metodami:
+
+```php
+$modifiers = $class->modifiers;
+if (!$modifiers->has(Token::Final)) {
+	$modifiers->append(Token::fromText('final'));
+}
+
+if ($readonly = $modifiers->findToken(Token::Readonly)) {
+	$modifiers->removeToken($readonly);
+}
+```
+
+O mezery ani řádky se starat nemusíte. První modifikátor deklaraci otevírá, a proto převezme úvodní trivia tokenu, před který se postaví, tedy odsazení, dokumentační komentář a u první třídy v souboru i `<?php`; token bez koncových trivia dostane mezeru za sebe. Odebraný modifikátor předá svá úvodní trivia tokenu za sebou a komentář za ním v kódu zůstane.
+
+
+Typy
+====
+
+Typ parametru, typ vlastnosti ani návratový typ se nezapisují přiřazením do slotu, protože se k nim váže něco navíc: u návratového typu dvojtečka, u parametru a vlastnosti mezera za typem. Zapisují se proto metodou:
+
+```php
+$function->setReturnType($builder->type('void'));   // function f(): void
+$function->setReturnType(null);                     // pryč s typem i dvojtečkou
+$parameter->setType($builder->type('string'));      // string $name
+$property->setType($builder->type('?int'));         // public ?int $count;
+$property->setType(null);
+```
+
+Metoda `setReturnType()` patří do rozhraní `FunctionLikeNode`, takže ji mají funkce, metody, closure i arrow funkce; zapíše typ i s dvojtečkou, nebo obojí odstraní, a mezera před tělem zůstane přesně tak, jak byla. Hook toto rozhraní implementuje také, návratový typ však mít nemůže, a proto jeho metoda `setReturnType()` vyhodí výjimku `LogicException`. Metody `ParameterNode::setType()` a `PropertyNode::setType()` zapíší typ s jednou mezerou za ním, případně jej i s mezerou odstraní. Komentáře odebraného typu v kódu zůstanou a typ, který stál na řádku sám, vezme s sebou i celý řádek. Pokud předávaný typ už v nějakém stromu stojí, převezmou ho všechny tři metody jako kopii bez trivia na okrajích, přesně tak, jak to dělá builder.
+
+
+Posun odsazení
+==============
+
+Když se konstrukce přesouvá o úroveň hlouběji nebo výše, nestačí přepsat odsazení prvního řádku:
+
+```php
+Indentation::shift($method, 1, $style);   // celá metoda o úroveň doprava
+```
+
+Metoda `shift()` posune každý řádek, který daný uzel otevírá, a u těla heredocu posune i jeho ukončovací návěští, takže výsledná hodnota heredocu zůstane stejná (PHP od ní odsazení návěští odečítá). Inline HTML ani obsahu řetězců se nedotkne.
+
+
+Co si strom hlídá sám a co ne
+=============================
+
+Strom sám hlídá rodiče, index a vlastnost `FileNode::$revision`, která roste s každou provedenou změnou. Pokud potřebujete vědět, zda se kód změnil, porovnejte revizi před úpravou a po ní; nepočítejte však s tím, že jedna úprava znamená jedno navýšení, protože složená operace jako `remove()` jich provede několik. Zápis hodnoty, která už na daném místě je, revizi nezvedne, takže průchod, který nic nezměnil, ji ponechá beze změny.
+
+Dvě věci si strom nehlídá a zůstávají na vás:
+
+- **Kanonická trivia.** Konec řádku, který uzavírá řádek tokenu, patří do jeho koncových trivia, nikoliv do úvodních trivia následujícího tokenu. Metody `ensureStartsLine()` a `setBlankLinesBefore()` to dělají správně; pokud sestavujete trivia ručně, držte se tohoto pravidla, jinak metoda `getTrailingSpace()` zalomení řádku neuvidí.
+- **Význam.** Strom vám dovolí nahradit podmínku čímkoliv nebo smazat `return`; zda to udělat smíte, je otázka na `isRepeatableRead()`, `matches()` a na vás.
+
+Po úpravách soubor vytisknete pomocí `Printer::print($file)` nebo `(string) $file` a získáte původní soubor se změnami přesně tam, kde jste je udělali.

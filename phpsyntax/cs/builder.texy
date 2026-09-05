@@ -1,0 +1,176 @@
+Nové uzly
+*********
+
+.[perex]
+Jak vytvořit kód pro vložení do stromu: z řetězce, ze šablony s uzly, které už máte, nebo metodami ve chvíli, kdy o podobě kódu rozhodují data. O všechno se stará jediná třída: `PhpSyntax\Builder`.
+
+
+Kód z řetězce
+=============
+
+Nový kód se nestaví z tokenů, ale píše se jako text. `Parser` čte metodou `parse()` jen celý soubor; cokoliv menšího zpracuje builder:
+
+```php
+use PhpSyntax\Builder;
+
+$builder = new Builder;
+$expr = $builder->expression('$this->items[] = $item');
+$stmt = $builder->statement('return null;');
+$type = $builder->type('?array');
+$name = $builder->name('Nette\Utils\Strings');
+```
+
+Tyto čtyři metody jsou zkratky s přesným návratovým typem. Pro cokoliv jiného, co ve zdrojovém kódu nestojí samo o sobě, sáhněte po metodě `fragment()` a předejte jí požadovanou třídu uzlu; knihovna přesně ví, do jakého kódu fragment obalit, aby dával smysl:
+
+```php
+use PhpSyntax\Nodes\{ArrayItemNode, MatchArmNode, ParameterNode};
+
+$param = $builder->fragment(ParameterNode::class, 'int $x = 1');
+$arm = $builder->fragment(MatchArmNode::class, '1, 2 => true');
+$item = $builder->fragment(ArrayItemNode::class, "'key' => \$value");
+```
+
+Metoda funguje pro výraz, příkaz, typ, jméno, člen třídy, parametr, argument, položku pole, položku importu, větev matche, skupinu atributů, `catch`, `elseif`, položku `use` u closure, statickou proměnnou, položku konstanty i hook; pro třídu odvozenou od kterékoliv z nich použije builder stejný obalující kód.
+
+Výsledkem je odpojený uzel bez rodiče i původních pozic a s prázdnými trivia na okrajích, takže jej můžete rovnou vložit do stromu; kam a jak, popisuje stránka [Úpravy stromu |mutation]. Vstup, ze kterého by po naparsování něco zbylo, builder odmítne a přesně vysvětlí proč: zápis `$a, $b` předaný jako jediný parametr vyvolá `ParseException` se zprávou `The code is not a single parameter.` Třídu, pro kterou žádný obalující kód neexistuje, například `FileNode`, odmítne výjimkou `InvalidArgumentException`.
+
+Konstruktory uzlů jsou označené jako `@internal`, protože jejich parametry kopírují sloty gramatiky a budoucí verze PHP k nim mohou přidat další. Nový uzel proto vytvářejte builderem, ne konstruktorem.
+
+
+Šablona s uzly
+==============
+
+Do prostého řetězce ale nedostanete uzly, které už máte připravené: operand, který chcete zachovat, nebo volání, jež potřebujete něčím obalit. K tomu slouží šablona. V kódu předaném builderu zapíšete proměnnou a příslušný uzel pro ni předáte jako pojmenovaný argument se stejným názvem:
+
+```php
+// $sum je výraz $a + $b
+$builder->expression('$x * 2', x: $sum);   // ($a + $b) * 2
+```
+
+Každou proměnnou `$x` v šabloně builder nahradí předaným uzlem, a to přesně podle pravidel metody [`replaceWithExpression()` |mutation#Výraz místo výrazu]: do závorek ho vloží všude tam, kde by výraz bez nich znamenal něco jiného. Zástupce, který stojí na místě holého názvu členu nebo proměnné, z téhož důvodu obalí složenými závorkami cokoliv kromě proměnné: zápis `'$order->$name'` s výrazem `$a . "b"` vytvoří `$order->{$a . "b"}`. Jako šablony fungují také metody `statement()` a `fragment()`:
+
+```php
+$return->replaceWith($builder->statement(
+	'return $result ?? $fallback;',
+	result: $return->expression,
+	fallback: $builder->value(''),
+));
+```
+
+Můžete se spolehnout na několik pevných pravidel:
+
+- Proměnné, které v argumentech neuvedete jako zástupce, zůstanou beze změny: v zápisu `'$this->set($x)'` se nahradí pouze `$x`.
+- Proměnné v šabloně vyhledá builder ještě před zahájením nahrazování, takže proměnnou uvnitř vloženého uzlu nikdy nepovažuje za zástupce.
+- Zástupce použitý v šabloně dvakrát dostane podruhé kopii: `'isset($v) ? $v : null'` s `v:` nastaveným na `$items[0]` vytvoří `isset($items[0]) ? $items[0] : null`.
+- Zástupce, který v šabloně vůbec nevystupuje, builder odmítne, stejně jako uzel předaný bez názvu argumentu. Odmítne také uzel, jehož typ neodpovídá slotu zástupce, i destrukturovací zápis kdekoliv jinde než na místě přiřazení.
+
+Všechny kontroly proběhnou dříve, než se ve stromu cokoliv pohne, takže odmítnutá šablona ponechá původní stromy předaných uzlů přesně tak, jak byly.
+
+
+Metody pro to, co určují data
+=============================
+
+Šablona se hodí ve chvíli, kdy výslednou podobu znáte předem. Když o ní naopak rozhodují data (název leží v proměnné, operátor přichází jako řetězec nebo se mění počet argumentů), nabízí builder pro každou konstrukci samostatnou metodu. Komentáře v ukázce zachycují výsledek pro uzly, jejichž text odpovídá názvu proměnné, takže `$order` představuje výraz `$order` a podobně:
+
+```php
+$builder->value(['port' => 3306]);                // ['port' => 3306]
+$builder->variable('total');                      // $total
+$builder->constant('PHP_EOL');                    // PHP_EOL
+$builder->propertyFetch($order, 'items');         // $order->items
+$builder->staticPropertyFetch('Cache', 'store');  // Cache::$store
+$builder->classConstantFetch('Order', 'Paid');    // Order::Paid
+$builder->arrayAccess($items, 0);                 // $items[0]
+$builder->call('strlen', [$name]);                // strlen($name)
+$builder->methodCall($order, 'pay', [100, 'currency' => 'EUR']);  // $order->pay(100, currency: 'EUR')
+$builder->staticMethodCall('Order', 'create');    // Order::create()
+$builder->new('DateTime');                        // new DateTime
+$builder->arguments([1, 'flags' => 2]);           // (1, flags: 2)
+$builder->binary($price, '*', $qty);              // $price * $qty
+$builder->unary('!', $paid);                      // !$paid
+$builder->cast('int', $count);                    // (int) $count
+$builder->ternary($paid, 'yes', 'no');            // $paid ? 'yes' : 'no'
+$builder->shortTernary($name, 'anonymous');       // $name ?: 'anonymous'
+$builder->assign($total, 0);                      // $total = 0
+$builder->combinedAssign($total, '+=', $vat);     // $total += $vat
+$builder->parenthesize($sum);                     // ($a + $b)
+```
+
+Metoda `value()` zapíše hodnotu jako literál: celé číslo, desetinné číslo zformátované tak, aby se při zpětném načtení nezměnila jeho hodnota, `true`, `false`, `null`, řetězec i pole na jednom řádku, s klíči tam, kde nejdou popořadě od nuly. Záporné číslo vytvoří jako operátor `-` před literálem, protože přesně tak ho zpracovává i parser. Výraz ponechá v původní podobě a hodnotu, kterou jako literál zapsat nelze (například objekt), odmítne výjimkou `InvalidArgumentException`. Stejně se chovají všechny metody přijímající operand či argument: hodnota, která není uzlem, projde přes `value()`, takže volání `$builder->binary($a, '===', 1)` vytvoří `$a === 1`.
+
+Jméno funkce, třídy, metody, vlastnosti i konstanty můžete předat jako řetězec, uzel jména nebo výraz. Výraz jiný než proměnná zapíše builder za `->` a `::` do složených závorek: `propertyFetch($a, $builder->expression('$x . $y'))` vytvoří `$a->{$x . $y}`. `propertyFetch()` a `methodCall()` přijímají navíc volbu `nullsafe: true` a pak napíšou `?->`.
+
+Několik metod hlídá, co dostanou:
+
+- `constant()` odmítne hodnoty `true`, `false` a `null`, protože jde o literály, které zapisuje metoda `value()`.
+- `arrayAccess()` bez zadaného indexu vytvoří zápis `$items[]`; literál `null` na pozici indexu předáte jako `value(null)` a výsledkem je `$items[null]`.
+- `ternary()` s hodnotou `null` místo parametru `$then` zapíše literál `null`, tedy `$paid ? null : 'no'`; pro zkrácenou variantu `?:` slouží metoda `shortTernary()`.
+- `binary()` přijímá jen binární operátor, takže `=` odmítne, a `combinedAssign()` jen operátor složeného přiřazení. `unary()` zná `!`, `-`, `+`, `~` a `@` a `cast()` přebírá typ bez závorek, `int` pro `(int)`.
+- Metody `assign()` i `combinedAssign()` odmítnou cíl, do kterého přiřazovat nelze, například `A::B`. Zkrácený zápis pole na pozici cíle v `assign()` vytvoří destrukturování: `[$a, $b] = $pair`.
+- `arguments()` vezme hodnoty a výrazy, uzel `ArgumentNode` v původní podobě (třeba `...$rest`) i pojmenovaný argument pod řetězcovým klíčem. `ArgumentNode` pod řetězcovým klíčem naopak odmítne, protože jméno nese uzel sám. Metody `call()`, `methodCall()`, `staticMethodCall()` a `new()` přijímají argumenty ve stejném tvaru; `new()` bez argumentů vynechá závorky.
+
+
+Co builder dělá s uzly, které dostane
+=====================================
+
+Builder vytváří tokeny operátorů a oddělovačů sám, s jednou mezerou kolem binárního operátoru, za `=` i za čárkou. S předanými uzly zachází podle toho, kde stojí:
+
+- **Uzel umístěný ve stromu převezme jako kopii** bez okrajových trivia, a to pokaždé, když ho dostane. Původní soubor se proto nezmění, dokud výsledek sami nevložíte, a tentýž uzel smíte předat víckrát.
+- **Odpojený uzel převezme přímo**, pouze mu očistí okraje. Pokud tentýž odpojený uzel předáte dvakrát, builder ještě před provedením jakýchkoliv úprav vyvolá `LogicException`, protože by uzel musel napodruhé vzít z místa, kam jej právě vložil.
+
+Do závorek dá builder sám to, co by bez nich na novém místě znamenalo něco jiného, a řídí se přitom odpovědí [`isRedundant()` |traversal#Otázky, které si klade každý nástroj]:
+
+```php
+$builder->methodCall($builder->new('Foo'), 'bar');   // (new Foo)->bar()
+$builder->binary($coalesce, '.', $c);                 // ($x ?? $y) . $c, když $coalesce je $x ?? $y
+$builder->call($builder->expression('$a->b'), [1]);   // ($a->b)(1)
+```
+
+Závorky, které už předaný uzel obsahuje, zůstanou zachovány. Výsledkem je přesně takový strom, jaký by pro stejný text vrátil parser.
+
+Dohromady to ukazuje přepis, který nahradí zápis `$a = $a + $b` za `$a += $b`, obalí volání dalším voláním a zavolá metodu na novém objektu:
+
+```php
+foreach ($file->find(AssignmentNode::class) as $assign) {
+	[$target, $sum] = [$assign->target, $assign->expression];
+	if ($target instanceof ExpressionNode && $sum instanceof BinaryOpNode && $sum->operator->is('+') && $target->matches($sum->left)) {
+		$assign->replaceWith($builder->combinedAssign($target, '+=', $sum->right));
+	}
+}
+
+$trim = $file->findFirst(FunctionCallNode::class);
+$trim->replaceWith($builder->call('htmlspecialchars', [$trim]));
+
+$format = $file->findFirst(MethodCallNode::class);
+$format->replaceWith($builder->methodCall(
+	$builder->new('Receipt', [$builder->variable('label')]),
+	'render',
+	[$builder->variable('total'), 'precision' => 2],
+));
+```
+
+```
+- 	$total = $total + $vat;   // VAT is always added last
++ 	$total += $vat;   // VAT is always added last
+- 	$label = trim($cart['label']);
++ 	$label = htmlspecialchars(trim($cart['label']));
+- 	return new Invoice($label)->format($total);
++ 	return (new Receipt($label))->render($total, precision: 2);
+```
+
+Operandy původního operátoru `+` i volání `trim()` se stále nacházejí v původním souboru, builder je proto převzal jako kopie a metoda `replaceWith()` usadila nový uzel na místo původního, včetně komentáře za příkazem. Kontroly, bez kterých by takový přepis nebyl bezpečný, popisuje oddíl [Otázky, které si klade každý nástroj |traversal#Otázky, které si klade každý nástroj].
+
+
+Jména, řetězce a tokeny
+=======================
+
+Nejmenší prvky kódu se obejdou bez builderu, vytvářejí je přímo samotné třídy:
+
+```php
+NameNode::fromText('Nette\Utils\Strings');   // jméno
+IdentifierNode::fromText('render');          // jméno členu
+StringNode::fromValue("it's", '"');          // řetězcový literál: "it's"
+Token::fromText('!==');                      // token, druh určí lexer: Token::IsNotIdentical
+Trivia::fromText('// fixed');                // komentář, mezera, konec řádku nebo <?php
+```
+
+Metoda `Token::fromText()` pustí na text lexer, takže token má přesně ten druh, který mu dá PHP; text, který netvoří jediný token, odmítne. `Trivia::fromText()` pozná mezeru v řádku, jeden konec řádku, komentář, dokumentační komentář i `<?php` s mezerou za ním a cokoli jiného odmítne. Token i trivia lze vyrobit také konstruktorem z druhu a textu, `new Token(Token::Final, 'final')`, v takovém případě ale za shodu druhu s textem odpovídáte vy.

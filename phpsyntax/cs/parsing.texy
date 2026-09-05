@@ -1,0 +1,136 @@
+Parsování a tisk
+****************
+
+.[perex]
+Jak zdrojový kód naparsovat, co dělat se syntaktickou chybou, jak číst novější syntaxi PHP i na starším prostředí, jak načíst samostatný fragment kódu, jak strom vytisknout zpátky a co vám o kódu prozradí nástroj pro příkazovou řádku.
+
+
+Parsování souboru
+=================
+
+```php
+use PhpSyntax\Parser;
+
+$parser = new Parser;
+$file = $parser->parse($code);
+```
+
+Výsledkem je `FileNode`, kořen stromu, s příkazy v `$file->statements`. Jednu instanci parseru můžete použít na libovolný počet souborů za sebou. Poradí si se vším, co PHP přijme: se soubory s inline HTML, s několika bloky `<?php`, s BOM i hashbangem na začátku, s `__halt_compiler()` i s daty za ním.
+
+Když kód odmítne lexer nebo gramatika, vyhodí parser výjimku `ParseException`. Kde v původním kódu problém leží, říkají její vlastnosti `sourceLine`, `sourceColumn` a `sourceOffset`. Běžné metody `getLine()` a `getFile()`, které má každá výjimka, ukazují jinam: na místo v knihovně, kde výjimka vznikla:
+
+```php
+try {
+	$file = $parser->parse($code);
+} catch (PhpSyntax\ParseException $e) {
+	echo "$e->sourceLine:$e->sourceColumn: {$e->getMessage()}";   // 2:8: Unexpected `{`
+}
+```
+
+Žádný částečný strom neexistuje: buď se naparsuje celý soubor, nebo nic. Pro nástroj upravující kód je to přesně to, co chcete, protože zásahy do neúplného stromu by nebyly bezpečné. Pro editor, který potřebuje zobrazit strukturu i u rozepsaného kódu, to naopak znamená omezení, se kterým se vyplatí počítat předem.
+
+Úspěšné naparsování navíc nezaručuje, že PHP kód skutečně přeloží. Parser totiž projde i kód, který odmítne až kompilátor: `break;` mimo cyklus naparsuje i vytiskne zpátky beze změny, a přesto ho `php -l` odmítne. Strom hlídá syntaxi, ne všechno, co kontroluje překladač.
+
+
+Novější syntaxe na starším PHP
+==============================
+
+Parser rozumí syntaxi PHP 8.5, i když sám běží na PHP 8.4. Tokenizér starší verze novou syntaxi nezná, a tak ji lexer emuluje: přepíše tokeny tam, kde by je novější PHP vydalo jinak (operátor `|>`, přetypování `(void)`). Děje se to samo podle verze interpretu a nemusíte nic nastavovat. Emulátory jsou součástí knihovny a vlastní přidat nelze. Pokud chcete jen samotné tokeny s jejich trivia bez stromu, požádejte lexer:
+
+```php
+use PhpSyntax\Lexer;
+
+new Lexer()->tokenize($code);
+```
+
+Emulace kód mezi verzemi nijak nepřevádí: zápis se syntaxí PHP 8.5 zůstává i ve stromu kódem vyžadujícím PHP 8.5 a to, na jaké verzi PHP má projekt běžet, parser neřeší.
+
+
+Tisk uzlu
+=========
+
+Vedle celého souboru můžete vytisknout i jakýkoliv jednotlivý uzel. Slouží k tomu dvě metody, které se snadno pletou:
+
+```php
+use PhpSyntax\Printer;
+
+Printer::print($node);       // včetně trivia na okrajích, tedy i s odsazením a komentářem nad uzlem
+Printer::printText($node);   // jen text uzlu, od prvního tokenu po poslední
+$node->text;                 // totéž kratším zápisem
+```
+
+`Printer::print()` zajišťuje round trip, tedy záruku, že vytištěný strom odpovídá původnímu souboru bajt po bajtu. U prvního příkazu v souboru proto vytiskne i `<?php`, které před ním visí jako trivia. `printText()` vrátí samotný uzel: `return sizeof($this->orders) > 0 ? $sum : 0;` bez odsazení před ním a bez konce řádku za ním. Pro hlášení a ladění sáhněte po `text`, pro zápis do souboru použijte `print()`.
+
+Obě metody navíc umí vytisknout token s jiným textem, než jaký nese, aniž by se strom změnil. Druhým argumentem je funkce, která dostane token a vrátí text k vytištění, nebo `null`, pokud má zůstat původní text; trivia se vytisknou vždycky tak, jak jsou.
+
+```php
+use PhpSyntax\Token;
+
+$code = Printer::print($file, fn(Token $token) => $token->text === 'sizeof' ? 'count' : null);
+```
+
+Funkce vidí pouze samotný token, takže v této podobě nahradí každý token s textem `sizeof`, a to včetně názvu metody v `$o->sizeof()`. Kde na tom záleží, ověřte si rodiče: `$token->parent?->parent instanceof PhpSyntax\Nodes\Expression\FunctionCallNode`.
+
+To se hodí pro všechno, co má změnu pouze ukázat, nikoliv provést: náhled opravy, diff nebo zprávu s návrhem. Když chcete kód skutečně upravit, změňte přímo strom, viz [Úpravy stromu |mutation].
+
+
+Fragmenty
+=========
+
+`Parser` čte jen celý soubor. Pro kód, který celým souborem není, například výraz, příkaz, typ, jméno nebo jeden parametr, sáhněte po třídě `Builder`. Ta vrátí odpojený uzel připravený k vložení do stromu:
+
+```php
+use PhpSyntax\Builder;
+use PhpSyntax\Nodes\ParameterNode;
+
+$builder = new Builder;
+$expr = $builder->expression('$this->items[] = $item');
+$param = $builder->fragment(ParameterNode::class, 'int $x = 1');
+```
+
+Chyba ve fragmentu skončí výjimkou `ParseException` jako u souboru, jen pozice se počítá ve fragmentu. Všechno, co builder umí, včetně šablon, do kterých dosadíte uzly, které už máte, popisuje stránka [Vytváření nových uzlů |builder].
+
+
+Tisk
+====
+
+```php
+use PhpSyntax\Printer;
+
+$code = Printer::print($file);
+$code = (string) $file;
+```
+
+Tisk nemá žádnou logiku: projde strom a pospojuje texty tokenů s jejich trivia. Proto platí, že vytištěný nezměněný strom je původní soubor bajt po bajtu, a proto po úpravě zůstane vše, na co jste nesáhli, přesně na svém místě. Jak vytisknout samostatný uzel, vysvětluje oddíl [Tisk uzlu |#Tisk uzlu].
+
+První test, který se s PhpSyntax vyplatí spustit, je ověření round tripu nad vlastním kódem:
+
+```php
+foreach ($files as $path) {
+	$code = file_get_contents($path);
+	if (Printer::print($parser->parse($code)) !== $code) {
+		echo "$path\n";
+	}
+}
+```
+
+Nad složkou `vendor/` běžného projektu nevypíše skript vůbec nic. Pokud by nějaký soubor vypsal, jde o chybu v parseru a stojí za to ji nahlásit. Totéž bez psaní kódu obstará příkaz `vendor/bin/phpsyntax check`, viz níže.
+
+
+Příkazová řádka
+===============
+
+S knihovnou se instaluje nástroj `vendor/bin/phpsyntax`. Používá knihovnu stejně jako váš kód a hodí se hlavně k tomu, abyste viděli, jak strom vypadá, než pro něj začnete psát kód:
+
+```shell
+vendor/bin/phpsyntax check src                        # round trip nad každým souborem
+vendor/bin/phpsyntax dump -e '$a?->b(1)' --as=expression   # strom výrazu: uzly, sloty, tokeny a trivia
+vendor/bin/phpsyntax dump src/Foo.php --at=12:5       # jen nejvnitřnější uzel na řádku 12, sloupci 5
+vendor/bin/phpsyntax tokens src/Foo.php               # co z kódu udělá lexer, emulované druhy včetně
+vendor/bin/phpsyntax resolve src/Foo.php              # na co odkazuje každé jméno
+vendor/bin/phpsyntax find MethodCallNode src          # každý výskyt třídy uzlu s pozicí a kódem
+```
+
+Vstupem může být soubor, adresář (prochází se rekurzivně pro přípony z `--ext`, výchozí jsou `php,phpt,inc`), `-` pro standardní vstup nebo kód předaný přímo v `-e`. Příkazy `dump` a `find` umí kód načíst i jako fragment (`--as=expression`, `statement`, `type`, `name` nebo název třídy uzlu jako `--as=ParameterNode`). U příkazu `dump` zúží výstup volby `--no-trivia`, `--depth=N` a `--filter=ClassName`, přepínač `-p` pak doplní pozice tokenů. Řádky a sloupce u `--at` se počítají stejně jako u tokenů: koncem řádku je `\n`, `\r\n` i samotné `\r`, sloupec se počítá ve znacích UTF-8 a sloupec za koncem řádku nástroj odmítne. U nekvalifikované funkce a konstanty ve jmenném prostoru příkaz `resolve` poznamená, že vyhodnocení do globálního prostoru je pouhý odhad, který platí jen tehdy, pokud dané jméno nedeklaruje jiný soubor projektu. S přepínačem `--lint` nepočítá `check` za chybu soubor, který odmítne parser a zároveň jej odmítne i `php -l`; soubory, které parser přijme, se `php -l` vůbec nepředávají. Přepínač `-q` omezí výpis pouze na chyby a souhrnný řádek. Kompletní přehled voleb zobrazí `--help`.
+
+Exit kód je 0, když je vše v pořádku, 1 při chybě nebo když `find` nic nenašel, a 2 při neplatném použití.

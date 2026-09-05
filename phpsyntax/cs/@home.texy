@@ -1,0 +1,77 @@
+PhpSyntax
+*********
+
+.[perex]
+Bezztrátový syntaktický strom pro PHP bez jediné závislosti: každý token, každá mezera i každý komentář má své místo a vytištěný strom je původní soubor bajt po bajtu. PHP parser pro nástroje, které kód čtou a mění.
+
+Celé roky jsem měl parsování PHP za vyřešenou věc: existuje [nikic/PHP-Parser |https://github.com/nikic/PHP-Parser], stojí na něm PHPStan i Rector, co víc si přát? Pak jsem psal skript, který měl ve stovkách souborů přejmenovat jediné volání funkce, a došlo mi, kolik práce dá **nepřepsat při tom všechno ostatní**. Přesně k tomu slouží PhpSyntax.
+
+
+Strom, který nic nezahodí
+=========================
+
+Abstraktní syntaktický strom (AST) zahazuje vše, co pro význam programu není podstatné: mezery, prázdné řádky, komentáře uvnitř výrazů i závorky navíc. Pro analýzu kódu je to správná volba. Jakmile ale chcete **kód změnit a zapsat zpět**, potřebujete i to, co AST zahodil. Jinak soubor přetisknete ve svém vlastním stylu místo autorova.
+
+PhpSyntax proto staví **konkrétní** syntaktický strom (concrete syntax tree, CST): každý token zdrojového kódu v něm má svůj slot (`IfNode` má `ifKeyword`, `openParen`, `condition`, `closeParen` i `body`) a bílé znaky s komentáři visí na tokenech jako takzvaná trivia. PhpSyntax garantuje jednoduchou rovnost:
+
+```php
+Printer::print($parser->parse($code)) === $code
+```
+
+Ta platí bajt po bajtu pro cokoliv, co PHP přijme: BOM, hashbang, konce řádků CR i CRLF, uzavírací tagy, inline HTML i `__halt_compiler()`. Jde o invariant hlídaný testy na rozsáhlém korpusu kódu. A je to zároveň nejjednodušší test, jaký můžete spustit na vlastním kódu: naparsovat, vytisknout a porovnat.
+
+
+Kdy PhpSyntax a kdy nikic/PHP-Parser
+====================================
+
+Obě knihovny mají své místo a je poctivé říct jaké.
+
+Sáhněte po **nikic/PHP-Parseru**, když potřebujete vědět, co kód dělá: typy, tok řízení a vyhodnocování konstantních výrazů, i když odkazují na konstantu či třídu. (PhpSyntax čte hodnotu jen tam, kde je přímo zapsaná, tedy u literálů a polí z nich, viz [toValue() |traversal#Otázky, které si klade každý nástroj].) PHP-Parser se navíc opírá o obrovský navazující ekosystém. Zvolte ho i ve chvíli, kdy potřebujete strom z kódu se syntaktickou chybou: PHP-Parser se z chyby dokáže zotavit a vrátí částečný strom, zatímco PhpSyntax skončí výjimkou, protože jeho gramatika zotavení z chyb neobsahuje.
+
+Po **PhpSyntax** sáhněte, když chcete v kódu něco upravit a zbytek nechat netknutý: přejmenovat volání, přidat argument, přesunout komentář, srovnat mezery a získat diff přesně odpovídající provedené změně. Přesně to dělají formátovače, migrační skripty, generátory upravující existující soubory i nástroje pro hromadné přepisy. Největším z nich je [DressCode |dresscode:], nástroj na kontrolu a opravu stylu PHP kódu, pro který PhpSyntax původně vznikl.
+
+
+Instalace
+=========
+
+```shell
+composer require phpsyntax/phpsyntax
+```
+
+Knihovna běží na PHP 8.4 až 8.6 a vyžaduje rozšíření `tokenizer`. Vedle toho **nemá žádné závislosti**: `composer.json` uvádí pouze PHP a tokenizer, žádný `mbstring` ani `ctype`, takže se nemá o co přetahovat s tím, co už v projektu máte. Kód psaný pro novější PHP přečte i na starším prostředí, jak popisuje [Parsování |parsing#Novější syntaxe na starším PHP].
+
+
+Na ukázku
+=========
+
+```php
+use PhpSyntax\Nodes\Expression\FunctionCallNode;
+use PhpSyntax\Nodes\NameNode;
+use PhpSyntax\Parser;
+use PhpSyntax\Printer;
+
+$file = new Parser()->parse(file_get_contents('Order.php'));
+
+foreach ($file->find(FunctionCallNode::class) as $call) {
+	if ($call->name instanceof NameNode && $call->name->text === 'sizeof') {
+		$call->name->text = 'count';
+	}
+}
+
+file_put_contents('Order.php', Printer::print($file));
+```
+
+Přejmenovalo se každé volání zapsané jako `sizeof(...)` a v souboru se nezměnilo vůbec nic dalšího. Zápisy `\sizeof()` a `SizeOf()` volají tutéž funkci, ale liší se zápisem; pokud chcete zachytit i je, zeptejte se na význam jména [NameResolveru |analyses#NameResolver]. Jak strom procházet, jak ho měnit a co všechno ví o jménech, vysvětlují další stránky: [Parsování a tisk |parsing], [Uzly a sloty |tree], [Trivia |trivia], [Procházení stromu |traversal], [Úpravy stromu |mutation], [Vytváření nových uzlů |builder], [Analýzy |analyses] a [přehled uzlů |nodes].
+
+
+Výkon
+=====
+
+Parser je generovaný LALR(1) automat nad gramatikou převzatou z [nikic/PHP-Parseru |https://github.com/nikic/PHP-Parser] a soubor zpracuje rychleji než automat PHP-Parseru; sestavení jednoho uzlu stojí zhruba stejně. Rozdíl je v tom, co všechno strom nese: bílé znaky a komentáře visí na tokenech a uzlů je zhruba o třetinu víc, protože seznamy, závorky i modifikátory tvoří samostatné uzly. Parsování běžného kódu proto trvá zhruba 1,5× déle než u PHP-Parseru a 1,2× déle ve srovnání s PHP-Parserem nastaveným tak, aby propojil rodičovské uzly, tedy aby postavil strom stejného typu, kde každý uzel zná svého rodiče. Na běžném stroji zabere parsování a tisk celého adresáře `vendor/` s třemi sty soubory a 1,2 MB kódu méně než sekundu, zhruba dvě milisekundy na soubor.
+
+Po naparsování se bohatší strom vyplatí. Dotaz stoupající k předkům zabere zhruba polovinu času, protože PHP-Parser musí strom nejprve celý projít a rodiče pospojovat. Úprava včetně tisku stojí přibližně tolik co tisk se zachováním formátování v PHP-Parseru, který si vedle nového stromu drží ten původní i s jeho tokeny, kdežto tady je tisk pouhé spojení textů tokenů. Strom spotřebuje méně paměti než PHP-Parser spolu s tokeny potřebnými pro tisk se zachováním formátování a studený start vychází nastejno. Index pozic tokenů se navíc staví líně a po úpravě se nepřepočítává celý, takže cena dotazu těsně po změně závisí jen na tom, jak daleko od ní hledáte.
+
+Měřeno v září 2026 na PHP 8.5 bez opcache proti PHP-Parseru 5.9 na vzorcích kódu ze Symfony, Laravelu, WordPressu, Nette a dalších projektů.
+
+{{maintitle: PhpSyntax: bezztrátový syntaktický strom pro PHP}}
+{{description: PhpSyntax je PHP knihovna, která parsuje zdrojový kód do bezztrátového syntaktického stromu (CST). Zachová každou mezeru i komentář, takže vytištěný strom je původní soubor bajt po bajtu. Pro nástroje, které mají kód číst a měnit.}}

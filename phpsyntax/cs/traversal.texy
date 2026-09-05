@@ -1,0 +1,165 @@
+Procházení stromu
+*****************
+
+.[perex]
+Hledání uzlů podle třídy, `Traverser` s řízením průchodu, cesta nahoru k rodičům i do stran po tokenech, pozice ve zdrojáku a otázky, na které strom odpoví za vás.
+
+
+Hledání
+=======
+
+Nejkratší cestu k uzlům dané třídy nabízejí metody `find()` a `findFirst()`:
+
+```php
+foreach ($file->find(FunctionCallNode::class) as $call) {
+	// ...
+}
+
+$class = $file->findFirst(ClassNode::class);
+```
+
+Když samotná třída nestačí, přidejte za ni podmínku. Třída zůstává na svém místě, takže podmínka i výsledek jsou typované a IDE i PHPStan přesně vědí, s čím pracují:
+
+```php
+$long = $file->find(StringNode::class, fn(StringNode $s) => strlen($s->toValue()) > 80);
+```
+
+Filtrem může být i rozhraní, takže `find(ClassLikeNode::class)` najde naráz třídy, rozhraní, traity i výčty. Když chcete projít úplně všechno a rozhodnout se až v podmínce, napište `find(Node::class, $condition)`.
+
+Obě metody hledají jen mezi potomky a uzel, na kterém je voláte, nevrátí nikdy. Procházejí je v pořadí zdrojáku, rodiče dřív než jeho děti. `find()` vrací pole jako předem pořízený snímek, takže během procházení můžete strom bez obav měnit. Hledají se uzly, ne tokeny; k tokenu se dostanete přes uzel, v němž sedí, přes `getTokens()` celého podstromu, nebo procházením od `getFirstToken()` metodou `getNext()`.
+
+
+Traverser
+=========
+
+Když potřebujete projít kód v pořadí zdrojáku včetně tokenů, nebo reagovat na vstup i výstup z uzlu, sáhněte po třídě `Traverser`:
+
+```php
+use PhpSyntax\{TraverseAction, Traverser};
+
+Traverser::traverse($file, function (Node|Token $node) {
+	// enter
+}, function (Node|Token $node) {
+	// leave
+});
+```
+
+Callback smí uzel, který dostal, nahradit nebo odstranit. Traverser pak do něj ani do jeho náhrady nesestoupí, mezitím odpojené sourozence přeskočí a nově vložené uzly nechá až na další průchod. Díky tomu můžete strom upravovat přímo během průchodu, bez zvláštního režimu.
+
+**Každý `enter` má svůj `leave`**, a to se stejným objektem, i kdyby uzel mezitím ze stromu zmizel. Callback, který si počítá hloubku nebo drží zásobník, proto nemusí řešit chybějící patro. Platí to i pro `TraverseAction::Stop`: do dalších uzlů už průchod nevstoupí, ale ty rozpracované cestou ven opustí, včetně toho zastavujícího. Pozor jen na to, že callback může dostat uzel, který už ve stromu není. Týká se to nejen uzlu, který sám odstranil, ale i potomků odstraněného předka: když `enter` odstraní rodiče, traverser do jeho dětí vstoupí dál, protože ty mají rodiče pořád nastaveného, jen tento rodič už neleží v souboru. U průchodu souborem to spolehlivě odhalí `$node->getFile() === null`. Pokud v callbacku strom měníte, ověřte si to nejdřív, jinak upravíte jen odpojený podstrom.
+
+Průchod může callback řídit svou návratovou hodnotou:
+
+```php
+Traverser::traverse($file, function ($node) {
+	if ($node instanceof ClosureNode) {
+		return TraverseAction::SkipChildren;   // do tělíčka closure nechceme
+	} elseif ($node instanceof HaltCompilerNode) {
+		return TraverseAction::Stop;           // dál už nic zajímavého není
+	}
+});
+```
+
+`TraverseAction::Stop` funguje i jako návratová hodnota z `leave`. Cokoli jiného průchod ignoruje, a protože jsou obě volby případy výčtu, arrow funkce jako `fn($node) => $this->visited++`, která vrací hodnotu svého výrazu, průchod nechtěně neovlivní. Callback navíc smí spustit i vlastní průchod, třeba nad podstromem, který právě dostal.
+
+
+Nahoru a do stran
+=================
+
+Každý uzel i token zná svého rodiče (`$node->parent`), takže od něj můžete stoupat výš:
+
+```php
+$method = $call->findAncestor(MethodNode::class);         // nejbližší předek dané třídy, nebo null
+$function = $call->findAncestor(FunctionLikeNode::class); // funkce, metoda, closure, arrow funkce nebo hook, ve které kód stojí
+$class = $token->findAncestor(ClassLikeNode::class);      // třída, rozhraní, trait, výčet nebo anonymní třída, i od tokenu
+```
+
+Metodu `findAncestor()` má i token a začíná u svého rodiče, takže obalující funkci či třídu najdete od uzlu i od tokenu stejně. Filtrem může být i rozhraní a výsledek je stále uzel, v němž můžete hledat dál.
+
+Do stran se pohybujete po tokenech: `$token->getNext()` a `getPrevious()` vracejí následující a předchozí token v souboru bez ohledu na strukturu. `$node->getFirstToken()` a `getLastToken()` vymezují okraje uzlu, takže token před uzlem získáte jako `$node->getFirstToken()->getPrevious()`. U uzlů, které token mít musí, tedy u výrazů, příkazů, členů třídy a většiny dalších, vracejí instanci `Token`, nikdy `null`. Prázdné mohou zůstat jen seznamy, `ModifiersNode`, `SkippedArrayItemNode` a uzly, jejichž všechny tokeny leží v seznamu, který může úprava vyprázdnit: `PropertyNode`, `UnionTypeNode` a `IntersectionTypeNode`, a tím pádem i `MemberNode` a `TypeNode` nad nimi. Token na `getFirstToken()` i `getLastToken()` odpoví sám sebou, takže s hodnotou typu `Node|Token` pracujete jediným voláním.
+
+Mezi položkami seznamu přecházíte metodami `getNextSibling()` a `getPreviousSibling()`, viz [Seznamy |tree#Seznamy].
+
+Text uzlu zpřístupňuje vlastnost `$node->text`: zahrnuje všechno od prvního po poslední token, ale bez okrajových trivia. Hodí se do chybových hlášení i při ladění a funguje stejně jako `$token->text`, jen o úroveň výš.
+
+
+Pozice
+======
+
+```php
+$token->getCurrentLine();         // řádek v aktuálním stavu stromu, od 1
+$token->getCurrentColumn();       // sloupec od 1, ve znacích UTF-8
+$token->getCurrentOffset();       // bajtový offset
+$token->getVisualColumn($style);  // sloupec s tabulátory rozvinutými podle stylu
+$token->line;                     // řádek v přečteném souboru, nikdy se nemění
+$token->pos;                      // bajtový offset v přečteném souboru
+$node->getStartLine();            // řádky uzlu
+$node->getEndLine();
+$node->isMultiLine();             // končí uvnitř textu uzlu nějaký řádek? Funguje i bez souboru
+```
+
+Rozdíl mezi `getCurrentLine()` a `line` se projeví, jakmile strom upravíte: první sleduje provedené změny, zatímco druhé drží původní pozici ze souboru, kterou zná uživatel a která patří do hlášení. `line` a `pos` jsou vlastnosti zděděné z `PhpToken`; token vytvořený konstruktorem nebo naparsovaný jako fragment v nich má `-1`. Když přepíšete text jména nebo identifikátoru, nový token si původní pozici ponechá a hlášení dál ukazuje na správné místo v souboru; token vložený přes `replaceWith()` má pozici vlastní. Zdroj v jiném kódování než UTF-8 projde bajt po bajtu, ale sloupce se počítají ve znacích UTF-8, takže u něj vycházejí jen přibližně. Aktuální pozici mají pouze tokeny stromu navázaného na `FileNode`; v odpojeném podstromu vrátí metody `getCurrentLine()`, `getCurrentColumn()`, `getCurrentOffset()`, `getVisualColumn()`, `getStartLine()` i `getEndLine()` hodnotu `null`.
+
+Opačným směrem, od pozice k uzlu, vede soubor. To se hodí, když pozici dodá jiný nástroj nebo editor:
+
+```php
+$node->getOffsetRange();                               // [začátek, konec) v bajtech, konec se nepočítá
+$file->findNode($start, $end, MethodCallNode::class);  // největší uzel třídy, jehož text stojí přesně na těch offsetech
+$token->getFile() === $file;                           // stojí token v tomhle souboru?
+$a->isBefore($b);                                      // stojí token $a v souboru před tokenem $b?
+```
+
+Soubor, v němž uzel či token leží, vrátí metoda `getFile()`, u odpojeného podstromu pak `null`. Pozice počítá index tokenů, který se sestavuje líně: po změně přepočítává pořadí tokenů, řádky, offsety i sloupce jen tam, kam míří dotazy, takže režie dotazu těsně po úpravě závisí na tom, jak daleko od ní leží. Pozice celého souboru vyžaduje pouze `findNode()`. Změna struktury navíc musí posunout tokeny za upravovaným místem, což zabere čas úměrný velikosti souboru.
+
+
+Otázky, které si klade každý nástroj
+====================================
+
+Každý, kdo upravuje kód, řeší pár stejných otázek, a odpovědět na ně pořádně zabere dva dny práce. Strom je proto zodpoví za vás.
+
+```php
+$a->matches($b);             // jsou ty dva uzly stejné, token po tokenu, bez ohledu na mezery?
+$node->getTokenTexts();      // a podle čeho se to pozná: texty tokenů, bez trivia
+$expr->isRepeatableRead();   // dá se výraz vyhodnotit podruhé, aniž by se něco změnilo?
+$expr->getDereferenceKind(); // jak na něj rodič sahá: přes ->, [], (...) nebo ::?
+$expr->isDereferenced();     // táž otázka bez druhu: sahá na něj rodič vůbec?
+$expr->isDereferenceable();  // a naopak: šlo by na jeho člen sáhnout i bez závorek?
+$expr->canNameClass();       // smí stát tam, kde se jmenuje třída?
+$expr->isWritable();         // smí stát tam, kam se přiřazuje?
+$expr->canStandInString();   // smí stát v řetězci ve tvaru {$...}?
+$expr->evaluatesToBoolean(); // je výsledek vždycky bool, ať jsou operandy jakékoli?
+$paren->isRedundant();       // můžou tyhle závorky pryč?
+$expr->hasValue();           // je to zapsaná hodnota, ne výpočet?
+$expr->toValue();            // a jaká
+```
+
+Metoda `matches()` porovnává texty tokenů bez trivia, takže `$a->b` a `$a -> b` považuje za shodné. `isRepeatableRead()` vrací `true` pro proměnné, přístupy k vlastnostem i prvkům, konstanty, literály, pole z těchto prvků a výrazy, které z nich vzniknou obalením do závorek či unárním operátorem. Vše ostatní dostane `false`: volání, `new`, přiřazení, `++` a další konstrukce s možným vedlejším účinkem, prvky pole s `...`, jež mohou spustit generátor, či s `&`, jež zakládají proměnnou, ale i čisté výrazy mimo tento výčet, jako je `$a + $b`, přetypování, ternární operátor nebo `match`. Odpověď `false` tedy neznamená jistý vedlejší účinek, pouze říká, že ho metoda nedokázala vyloučit. Společně s `matches()` odpovídají na otázku "opakuje tento ternární operátor svou podmínku a smím ji vyhodnotit jen jednou?". Odpověď zůstává čistě syntaktická: strom nevidí, co za daným čtením provede samotný běh jazyka, ať už jde o magický getter či hook za `->`, `ArrayAccess` za `[]`, nebo `__toString()` v interpolovaném řetězci. Pokud takové riziko podstoupit nemůžete, potřebujete typy, které ze syntaxe vyčíst nelze.
+
+Texty, podle kterých `matches()` kód porovnává, získáte samostatně přes `getTokenTexts()`. Tato podoba se hodí jako klíč do mapy nebo pro srovnání dvou verzí kódu, protože na formátování v ní nezáleží. Délku kódu z ní ale nezměříte: tu čtěte z `$node->text`, kde zůstávají mezery přesně tak, jak stojí v souboru.
+
+Otázka `isRedundant()` na uzlu `ParenthesizedNode` patří k nejsložitějším a nejčastěji se v ní chybuje: závisí na prioritě a asociativitě operátorů uvnitř i vně závorek, na přístupu k výsledku jako k objektu či poli i na několika zvláštních případech. Každý uzel tvořený operátorem proto implementuje rozhraní `OperatorNode` s vlastnostmi `$precedence` a `$associativity`, které udávají sílu vazby i směr vyhodnocení; `isRedundant()` z nich celou odpověď poskládá. Kde si není jistá, vrátí raději `false`.
+
+Vedle priority nese uzel ještě jednu vlastnost. Operátory bez levého operandu, jejichž pravý operand sahá tak daleko, jak kód dovolí, implementují rozhraní `RightExtendingNode`: šipková funkce, `throw`, `print`, `yield`, `yield from` a `include`. Před sebou takový operátor nic nepohltí, takže jakmile za závorkami už nic nenásleduje, jsou zbytečné bez ohledu na to, jak volně výraz váže. Zápis `$f = (fn() => 1)` je proto totéž co `$f = fn() => 1`, zatímco `(fn() => 1) + 2` závorky potřebuje, protože bez nich by tělo funkce pohltilo i následující dvojku.
+
+Formulace "za závorkami" přitom neznamená hned vedle nich. Metoda vystoupá k nejbližšímu předkovi, který těmito závorkami nekončí, a rozhodne to, co za nimi následuje uvnitř tohoto předka. Zápis `$a + (yield $b) + 1` si je proto ponechá, i když `yield` daný sčítanec uzavírá: za celým součtem totiž ještě stojí `+ 1`. Prefixový operátor (`!`, `-`, `@`, přetypování) před sebou také nic nebere, takže zleva váže těsně a výrazy `(bool) (!$a)` i `$a ** (-$b)` závorky nepotřebují. A to, co by mohlo pohltit následující kód, není jen samotný výraz v závorkách, ale jakýkoliv operátor na jeho konci: `(@include $f) !== false` si závorky ponechá právě kvůli koncovému `include`.
+
+Samotná priorita ale nestačí. Typickým příkladem, na kterém ruční implementace selhávají, je operátor `::`: nalevo vyžaduje **jméno třídy**, takže `FOO::class` představuje řetězec `'FOO'`, zatímco `(FOO)::class` vrací třídu objektu uloženého v konstantě. Tyto závorky tedy nejsou zbytečné, naopak dělají ze jména výraz. Totéž platí pro `(FOO)::BAR`, `(FOO)::m()`, `(FOO)::$p` i pro `true` a `null`, která se zapisují rovněž jako jména. Cokoli jiného nalevo od `::` už výrazem je a operátory `->` ani `[]` jméno neočekávají, takže `(FOO)->x` a `(FOO)[0]` závorky nepotřebují. Podobnou výjimku má pipe: napravo od `|>` přijímá šipkovou funkci jedině v závorkách, proto si je `$a |> (fn($b) => $b)` ponechá.
+
+Právě proto se `isDereferenceable()` ptá, **co** za výrazem stojí, a přijímá `DereferenceKind`: `Fetch` pro `->` a `[]` včetně volání metody, `Call` pro `(...)` a `StaticAccess` pro `::`. Odpověď se totiž případ od případu liší, jak je vidět na `FOO`: `FOO->x` projde, `FOO()` představuje volání úplně jiné věci a `FOO::class` znamená jméno třídy.
+
+Stejný `DereferenceKind` vrací i metoda `getDereferenceKind()`, jen z opačné strany: prozradí, kterým z těch tří způsobů na výraz sahá jeho rodič, a `null`, když na něj nesahá vůbec. Na totéž, jen bez druhu, se ptá `isDereferenced()`.
+
+Z opačné strany se ptá `isWritable()`: smí výraz stát nalevo od `=`? Proměnná, prvek pole, statická vlastnost i vlastnost přes `->` ano, přes `?->` **nikoliv**, protože ta se jen čte. A nejde jen o poslední krok: stačí jediné `?->` kdekoliv v řetězci, kterým zápis prochází, a odpověď zní `false`, protože i `$o?->p->q = 1` je pro PHP chyba. Počítá se i volání metody v řetězci, takže `$o?->m()->p` zapisovatelné není, a stejně dopadne řetězec, který začíná hodnotou bez místa pro zápis: literálem, konstantou, `new` nebo `clone`. Zápis `(new Foo)->bar` tedy možný není, zatímco `foo()->bar` a `Foo::create()->bar` projdou. Co stojí vedle řetězce, například `$a[$b?->c]`, se jen čte a na zapisovatelnost vliv nemá. Na destrukturování tato otázka nedopadá: `DestructuringNode` není výraz, stojí jedině tam, kam se přiřazuje, a žádnou vlastní hodnotu nemá. Sloty pro cíl přiřazení to vyjadřují typem `ExpressionNode|DestructuringNode`, takže pokud se v nich ptáte na výraz, musíte typ nejprve zúžit.
+
+```php
+$paren = $expr->findFirst(ParenthesizedNode::class);
+if ($paren->isRedundant()) {
+	$paren->replaceWith($paren->expression); // ($a * $b) + $c  →  $a * $b + $c
+}
+```
+
+Na tutéž otázku se z druhé strany ptá [`replaceWithExpression()` |mutation#Výraz místo výrazu]: když nahrazujete jeden výraz druhým, doplní závorky přesně tam, kde by je `isRedundant()` nepovažoval za zbytečné, a vy se o priority nemusíte starat.
+
+Metody `hasValue()` a `toValue()` odpovídají na otázku, jaká hodnota je v kódu zapsaná: poznají skaláry, `null`, `true`, `false`, pole včetně vnoření a rozbalení, unární plus i minus u čísel, závorky a heredoc bez interpolace. Samotný název konstanty hodnotou **není**, ať jde o `PHP_INT_MAX` nebo `self::FOO`: jeho význam závisí na okolním kódu, a ten syntaxe nezná. Volání `toValue()` nad výrazem bez hodnoty vyhodí `LogicException`, protože `null` představuje platnou hodnotu a je nutné jej odlišit od stavu "žádná hodnota".
+
+Metoda `evaluatesToBoolean()` vrací `true` pro výrazy, které dají `bool`, ať jsou jejich operandy jakékoli: porovnání, logické operace, negaci, `instanceof`, `isset()`, `empty()`, přetypování na `bool` a booleovský literál. `canStandInString()` pak řekne, zda se výraz smí zapsat do řetězce, heredocu nebo příkazu v obrácených apostrofech ve tvaru `{$...}`. Gramatika tam dovoluje jen proměnnou, prvek pole, vlastnost, statickou vlastnost a volání funkce, metody či statické metody, a to jedině tehdy, když začínají dolarem proměnné. Ptá se na to [`replaceWithExpression()` |mutation#Výraz v řetězci], když vkládá výraz do řetězce.
