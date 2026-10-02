@@ -1,0 +1,141 @@
+Vlastní preset a plugin
+***********************
+
+.[perex]
+Styl, který chcete mít na všech projektech, zabalíte do presetu, vlastní pravidla do pluginu se sekcí rozhodnutí a obojí nasdílíte přes Composer. Projekt si je pak zapne jediným řádkem v klíči `use`, a to pro celý kód nebo jen pro jeho část.
+
+
+Preset v NEON
+=============
+
+Preset je soubor NEON se stejnou strukturou jako konfigurace. Nese rozhodnutí, klíč `use` s tím, z čeho vychází, a případně `severity` a `suppressionComments`; nic víc. Takhle vypadá firemní styl společnosti Acme:
+
+```neon
+# Acme house style
+#
+# PER Coding Style with tabs, lines of up to 100 characters, and the messages of exceptions as sentences.
+
+use: perCs
+
+file:
+	lineLength: 100
+
+indentation:
+	unit: tab
+
+expressions:
+	comparison:
+		# a comparison reads in the order it is spoken
+		yoda: forbidden
+
+acme:
+	exceptionMessagePeriod: required
+```
+
+- Preset začíná komentářem: na prvním řádku je název a pod ním stručný popis. Proč má rozhodnutí danou hodnotu, vysvětluje komentář nad jeho klíčem; stejně jsou zapsané i [standardy a sady |php-coding-standards] DressCode.
+- V klíči `use` jmenujete presety, ze kterých ten váš vychází, ať už jde o standardy, sady, nebo další presety. Leží pod vaším presetem v uvedeném pořadí a každý jen jednou, takže zápis v presetu přebije jeho předlohy a projekt nad ním zase přebije samotný preset. Hodnoty se skládají stejně jako v jiných [vrstvách konfigurace |configuration#Vrstvy].
+- Rozhodnutí v presetu mohou patřit jádru i pluginu, jako `acme.exceptionMessagePeriod` v ukázce; v takovém případě musí mít projekt zapojený i plugin, jinak katalog klíč nepozná.
+- Co náleží projektu, o tom preset rozhodnout nemůže. Fakta o projektu (`targets`, `typeAnalysis`, `namespaces`, `nameResolution`), rozsah běhu (`paths`, `excludePaths` a další), `fixRisky`, pluginy i `rules` zůstávají v rukou projektu. Pokud by je preset nastavil, DressCode jej odmítne s chybou <code>''Preset `acme/house` sets `fixRisky`, which the project decides, not a preset.''</code> Může však klíčem `severity` určit, že se porušení rozhodnutí hlásí jen jako varování, podobně jako `file.longLines: warning` ve standardu `psr12`.
+- Preset, který jde přidat k libovolnému standardu, je **sada**: o rozvržení kódu nerozhoduje, ze standardu nevychází a nesahá na mezery, odsazení, zalamování ani pořadí prvků. Uveďte to rovnou v jeho úvodním komentáři.
+
+Na verzi PHP ani na nainstalované balíčky preset myslet nemusí: rozhodnutí, jehož pravidlo vyžaduje v `requires` určitou verzi PHP či balíček, se v projektu bez nich tiše přeskočí. Stejně tak rozhodnutí potřebující typy zůstane neaktivní v projektu bez `typeAnalysis: phpstan`.
+
+Projekt preset zapojí cestou k souboru v klíči `use`, třeba `use: tools/house.neon`, nebo jeho jménem, pokud jej přináší [plugin |#Plugin s pravidly a presety]. Jde o vrstvu jako každou jinou, takže jej můžete použít i jen pro část projektu v rámci [přepisu |configuration#Jiné hodnoty pro část projektu]:
+
+```neon
+use:
+	- Acme\CodeStyle\Plugin    # zná rozhodnutí acme.*, viz níže
+	- perCs
+
+overrides:
+	-
+		paths: [src]
+		use: [tools/house.neon]
+```
+
+
+Plugin s pravidly a presety
+===========================
+
+Plugin představuje to, co balíček do projektu přináší: třídu implementující rozhraní `DressCode\Plugin`, jejíž metoda `getManifest()` vrací `PluginManifest`. Ten vyjmenuje pravidla, presety s jejich jmény a soubory, **sekci** pro rozhodnutí daných pravidel, vyloučené cesty i adresu dokumentace pravidel `ruleUrl`; další možnosti manifestu popisuje text pod ukázkou. Takhle vypadá plugin balíčku od firmy Acme:
+
+```php
+namespace Acme\CodeStyle;
+
+use DressCode\PluginManifest;
+
+
+final class Plugin implements \DressCode\Plugin
+{
+	public function getManifest(): PluginManifest
+	{
+		return new PluginManifest(
+			rules: [ExceptionMessagePeriodRule::class, NoDebugCallsRule::class],
+			presets: ['acme/house' => __DIR__ . '/house.neon'],
+			section: 'acme',
+			excludePaths: ['generated'],
+			ruleUrl: 'https://acme.dev/rules/{slug}',
+		);
+	}
+}
+```
+
+**Sekce** představuje jméno pluginu v konfiguraci. Všechna rozhodnutí jeho pravidel spadají pod ni, například `acme.exceptionMessagePeriod` a `acme.debugCalls`, takže nekolidují s jádrem, s jiným pluginem ani s pravidly projektu v sekci `project`. Plugin s pravidly sekci mít musí a nesmí jít o vyhrazený klíč ani sekci jádra. Uživatel pak píše rozhodnutí pluginu stejně jako kterákoli jiná, vidí je u nálezů, potlačuje komentářem `dresscode:ignore acme.debugCalls`, povoluje jejich rizikové opravy ve `fixRisky` a nechá si je vysvětlit příkazem `dresscode explain acme`.
+
+**Sdílené rozhodnutí.** Když tutéž věc vynucují dvě pravidla pluginu s nezávislou logikou, například ladicí výstup ve volání a v komentáři, deklaruje manifest rozhodnutí v klíči `decisions` a obě pravidla jej uvedou ve svém atributu; uživatel pak jediným klíčem zapne obě. Postup popisuje stránka [Pravidlo do detailu |rule-contract#Sdílené rozhodnutí].
+
+Presety z manifestu získají jména ve tvaru `vendor/name`, takže je projekt může volat jménem v `use` (`acme/house`) nebo na jeden běh přepínačem `--use`. Položka `ruleUrl` nese adresu dokumentace pravidel se zástupným symbolem `{slug}`, za který se doplní název třídy pravidla bez přípony `Rule` a s malým počátečním písmenem; `dresscode explain` ji pak vypíše u každého rozhodnutí pravidla. Vyloučené cesty se připojí k cestám projektu. Manifest může obsahovat i filtr souborů `skipWhen`, který soubor přeskočí i při existenci projektového filtru, dále analýzy (pokud projekt uvede analýzu stejné třídy jako plugin, dostane přednost projektová) a pluginy, na kterých stojí: takový plugin se zařadí pod něj a každá třída se použije nejvýše jednou.
+
+Všimněte si, co v manifestu **není**: plugin žádnému rozhodnutí nepřiřazuje hodnotu a neurčuje styl, protože `PluginManifest` k tomu ani nemá klíč; položka `decisions` rozhodnutí pouze deklaruje. Pravidla pluginu začnou pracovat až ve chvíli, kdy jejich rozhodnutí uvede projekt nebo jím použitý preset. Volba stylu zůstává na projektu, a proto ji najdete přímo v jeho konfiguračním souboru:
+
+```neon
+use:
+	- Acme\CodeStyle\Plugin
+	- acme/house
+
+acme:
+	debugCalls: forbidden
+
+mistakes:
+	debugOutputFunctions: [dump]
+```
+
+Pravidla pluginu mohou číst i klíče jádra: pravidlo za `acme.debugCalls` přebírá seznam ladicích funkcí z parametru jádra `mistakes.debugOutputFunctions`, takže jej projekt nastaví jen jednou pro všechna pravidla (viz [Pravidlo do detailu |rule-contract#Hodnoty v pravidle]).
+
+Plugin patří do klíče `use` v konfiguraci projektu vedle presetů, a to názvem třídy nebo jako [entita |configuration#Objekty a callbacky] s argumenty; v presetu ani v přepisu stát nemůže, protože pravidla i presety zpřístupňuje celému projektu (viz [Konfigurace |configuration#Pluginy]). Hodí se ve chvíli, kdy balíček nese nastavení a projekt ho jen zapíná. Pokud projekt potřebuje jen vlastní filtr `skipWhen`, analýzu nebo pravidlo se závislostmi, plugin nepotřebuje a zapíše je přímo do `dresscode.neon` či `dresscode.php`.
+
+
+Balíček pro Composer
+====================
+
+Balíček s presetem nebo s pravidly je běžný balíček pro Composer, který vyžaduje `dresscode/dresscode` a sdílí s projektem autoloader. Svůj plugin ohlásí v souboru `composer.json` pod klíčem `extra.dresscode.plugin`, takže projekt po instalaci nemusí znát konkrétní třídu a zapojí jej názvem balíčku v `use`:
+
+```json
+{
+	"name": "acme/code-style",
+	"require": {
+		"dresscode/dresscode": "^1.0"
+	},
+	"autoload": {
+		"psr-4": {"Acme\\CodeStyle\\": "src/"}
+	},
+	"extra": {
+		"dresscode": {
+			"plugin": "Acme\\CodeStyle\\Plugin"
+		}
+	}
+}
+```
+
+Vedle klíče `plugin` rozpoznává DressCode pod `extra.dresscode` ještě položku `upgrading-dir` s daty pro [upgrade knihoven |replacement-maps#Soubory s daty]; jakýkoliv jiný klíč nahlásí jako varování a přeskočí, protože balíček může být novější než běžící DressCode. Uvnitř balíčku se nacházejí třídy pravidel, soubory presetů, plugin a fixtury s testy. Jména presetů nesou vendor balíčku (`acme/…`) a rozhodnutí zase sekci pluginu, aby nekolidovala s ostatními. Uživatel pak balíček nainstaluje, zapíše jeho název do `use` a zbytek si nastaví v konfiguraci:
+
+```neon
+use:
+	- perCs
+	- acme/code-style
+	- acme/house
+```
+
+Název balíčku sám o sobě presetem není: zpřístupňuje plugin balíčku, jehož kód se načte jen tehdy, když jej projekt výslovně uvede (důvody vysvětluje [Konfigurace |configuration#Pluginy]). Uživatele proto v návodu k balíčku vyzvěte, ať jeho jméno do `use` doplní; u nainstalovaného balíčku bez uvedení v `use` kontrola zobrazí varování <code>''Package `acme/code-style` brings the plugin `Acme\CodeStyle\Plugin`, which loads only where `use` names the package or the plugin; skipped.''</code> Data pro upgrade pod klíčem `upgrading` se načítají i bez uvedení názvu balíčku, protože žádný kód nenesou.
+
+{{maintitle: Jak sdílet vlastní styl PHP kódu jako preset nebo plugin}}

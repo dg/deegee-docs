@@ -1,0 +1,185 @@
+Přechod na PHP 8.5
+******************
+
+.[perex]
+Pipe operátor, `array_first()`, `array_last()` a `clone()` s vlastnostmi: to všechno přineslo PHP 8.5 a DressCode na tyto novinky kód přepíše, jakmile v `composer.json` zvednete verzi na 8.5. Prvky, které PHP 8.5 zavrhlo, opraví nebo ohlásí a výsledek v tomtéž běhu zformátuje podle vašeho standardu.
+
+
+Jak to vypadá
+=============
+
+Každá z pěti metod této třídy, napsané původně pro PHP 8.4, vypadá v PHP 8.5 jinak. Konfigurace přidává ke standardu sady `modernizations` a `deprecations`, potvrzuje, že jmenné prostory projektu nedeklarují žádné vlastní funkce, a cílovou verzi PHP, kterou by DressCode jinak vzal z `composer.json`, uvádí v klíči `targets`:
+
+```neon
+use:
+	- perCs
+	- modernizations
+	- deprecations
+
+nameResolution: certain
+
+targets:
+	php: '8.5'
+```
+
+```php .[before]
+final class Article
+{
+    private string $title = '';
+
+    /** @var list<Item> */
+    private array $items = [];
+
+    public function withTitle(string $title): static
+    {
+        $clone = clone $this;
+        $clone->title = $title;
+        return $clone;
+    }
+
+    public function slug(string $title): string
+    {
+        return trim(strtolower(strip_tags($title)));
+    }
+
+    public function newest(): Item
+    {
+        return $this->items[array_key_last($this->items)];
+    }
+
+    public function download(string $url): string
+    {
+        $ch = curl_init($url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        $data = (string) curl_exec($ch);
+        curl_close($ch);
+        return $data;
+    }
+
+    public function count(): int
+    {
+        return (integer) count($this->items);
+    }
+}
+```
+
+Po jediném spuštění `dresscode fix`:
+
+```php .[after]
+final class Article
+{
+    private string $title = '';
+
+    /** @var list<Item> */
+    private array $items = [];
+
+    public function withTitle(string $title): static
+    {
+        return clone($this, ['title' => $title]);
+    }
+
+    public function slug(string $title): string
+    {
+        return $title |> strip_tags(...) |> strtolower(...) |> trim(...);
+    }
+
+    public function newest(): Item
+    {
+        return array_last($this->items);
+    }
+
+    public function download(string $url): string
+    {
+        $ch = curl_init($url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        $data = (string) curl_exec($ch);
+        return $data;
+    }
+
+    public function count(): int
+    {
+        return (int) count($this->items);
+    }
+}
+```
+
+Za každou změnou stojí jedna novinka z PHP 8.5: `clone()` s vlastnostmi, pipe operátor `|>`, funkce `array_last()`, volání `curl_close()`, které už nic nedělá, a přetypování `(integer)`, jež PHP 8.5 zavrhlo.
+
+
+Co se přepíše
+=============
+
+Sada `modernizations` přepíše kód na novinky z PHP 8.5. Každá položka představuje rozhodnutí ze sekce [upgrading |decisions/upgrading], které můžete v projektu zapnout i samostatně.
+
+| novinka | před | po | oprava |
+|---|---|---|---|
+| pipe operátor, `upgrading.syntax.pipe` | `trim(strtolower($s))` | `$s \|> strtolower(...) \|> trim(...)` | opraví se |
+| `array_first()`, `array_last()`, `upgrading.functions.arrayFirstLast` | `$a[array_key_last($a)]` | `array_last($a)` | opraví se |
+| `clone()` s vlastnostmi, `upgrading.syntax.cloneWith` | `$c = clone $this; $c->title = $title;` | `clone($this, ['title' => $title])` | opraví se; riziková, kde může záležet na tom, že se argument vyhodnotí jednou |
+| `#[\Deprecated]` na traitu a konstantě, `upgrading.phpdoc.deprecated` | `/** @deprecated */` | `#[\Deprecated]` | riziková: zastaralý kód začne za běhu hlásit, že je zastaralý |
+| `#[\Override]` na vlastnosti, `upgrading.classes.Override` | `public string $name;` | `#[\Override] public string $name;` | v žádné sadě, zapněte si ho sami; potřebuje typy |
+
+.[note]
+Každé rozhodnutí ví, se kterou verzí PHP daná konstrukce přišla. Dokud `composer.json` povoluje PHP 8.4, přepisy na 8.5 tiše čekají a `dresscode config` u nich uvádí, že nemají žádný účinek.
+
+
+Co PHP 8.5 zavrhlo
+==================
+
+Sada `deprecations` opraví vše, co má přímou náhradu, a zbytek ohlásí i s verzí, která daný prvek zavrhla. Metody tříd PHP přepisuje jen tam, kde DressCode zná typ objektu (viz [Typy z PHPStanu |phpstan-types]).
+
+| zavržené | DressCode |
+|---|---|
+| `curl_close()`, `curl_share_close()`, `finfo_close()`, `imagedestroy()`, `xml_parser_free()` | opraví se: volání zmizí, protože už nic nedělá |
+| zpětné apostrofy <code>''`git log`''</code> | opraví se: `shell_exec("git log")` |
+| přetypování `(integer)`, `(boolean)`, `(double)`, `(binary)` | opraví se: `(int)`, `(bool)`, `(float)`, `(string)` |
+| středník za `case` | opraví se: `case 1:` |
+| klíč pole `null` | opraví se: `''` |
+| `SplObjectStorage::contains()`, `attach()`, `detach()` | opraví se s typy: `offsetExists()`, `offsetSet()`, `offsetUnset()` |
+| `ReflectionProperty::setAccessible()` | opraví se s typy: volání zmizí |
+| `mysqli_execute()`, `socket_set_timeout()` | ohlásí se |
+| `DATE_RFC7231`, `MHASH_*` | ohlásí se |
+| `__sleep()`, `__wakeup()` | ohlásí se: přepis na `__serialize()` by změnil formát uložených dat |
+
+Nález přesně uvádí verzi PHP, která prvek zavrhla:
+
+/--pre .[terminal]
+src/Db.php:19:5: error: Function `mysqli_execute()` is deprecated: since PHP 8.5. [upgrading.php.deprecatedApi]
+\--
+
+
+Rizikové opravy
+===============
+
+Úprava, která by mohla změnit chování programu, se pouze ohlásí a provede se až ve chvíli, kdy její rozhodnutí zařadíte do `fixRisky`. Přepis na `clone()` s vlastnostmi je rizikový tam, kde by mohlo záležet na tom, že se argument vyhodnotí pouze jednou, přímo při klonování. Atribut `#[\Deprecated]` je rizikový ze své podstaty, protože zastaralý kód začne za běhu hlásit, že je zastaralý:
+
+```neon
+fixRisky:
+	- upgrading.phpdoc.deprecated
+```
+
+.[warning]
+Ve jmenném prostoru může nekvalifikované volání `strip_tags()` patřit lokální funkci daného prostoru. Dokud v konfiguraci nezapnete `nameResolution: certain`, zůstávají přepisy těchto volání vedené jako rizikové (viz [Funkce a konstanty ve jmenných prostorech |php-functions-in-namespaces]).
+
+
+Krok za krokem
+==============
+
+DressCode k upgradu potřebuje konfiguraci `dresscode.neon`; pokud ji projekt ještě nemá, změří ji z kódu `dresscode init`.
+
+1. Začněte s čistým pracovním stromem v Gitu, aby diff ukázal jen změny provedené DressCode.
+2. V `composer.json` zvedněte `require.php` na `^8.5`, a pokud ho projekt definuje, upravte i `config.platform.php`.
+3. Podívejte se příkazem `dresscode check`, kolik míst se bude měnit, a pusťte `dresscode fix`. Konfigurace k tomu potřebuje sady `modernizations` a `deprecations`. Když je v ní mít nechcete, použijte `dresscode fix --use modernizations --use deprecations --only modernizations --only deprecations`.
+4. Projděte, co zůstalo na vás. O provedení čekajících rizikových oprav rozhodnou typy, `nameResolution`, nebo vy.
+5. Výsledek commitněte samostatně, bez jakýchkoliv jiných úprav v kódu.
+
+
+Kam dál
+=======
+
+- [Přechod na novější PHP |upgrading-php], přechod na PHP 8.6, 8.4 i starší verze.
+- [Typy z PHPStanu |phpstan-types], jak zapojit typovou analýzu pro bezpečný přepis metod PHP tříd.
+- [Sekce upgrading |decisions/upgrading], přehled všech rozhodnutí pro modernizaci na novější PHP.
+
+{{maintitle: Přechod na PHP 8.5: automatický přepis kódu}}
+{{description: Přechod na PHP 8.5: DressCode přepíše kód na pipe operátor, array_last() a clone() s vlastnostmi a opraví nebo ohlásí vše, co PHP 8.5 zavrhlo.}}

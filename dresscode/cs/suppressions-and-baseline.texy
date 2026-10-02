@@ -1,0 +1,197 @@
+Potlačení a baseline
+********************
+
+.[perex]
+Občas má kód dobrý důvod rozhodnutí porušit a jindy zase nález nemůžete opravit hned. Pro první případ slouží potlačení: umlčí rozhodnutí na řádku, v bloku, v souboru nebo pro celou cestu a zastaví i jeho automatickou opravu. Pro druhý je tu baseline, díky které můžete rozhodnutí zapnout hned, i když ho váš kód zatím nesplňuje.
+
+
+Čtyři úrovně
+============
+
+Výjimky z pravidel osobně nemám rád a do kódu je nepíšu; když už, tak v konfiguraci pro celou cestu. Jsou ale místa, kde rozhodnutí zkrátka nemá pravdu, a tam potřebujete přesný nástroj, ne kladivo. Potlačení (suppression) má čtyři úrovně, od nejužší po nejširší:
+
+| úroveň | jak | kde |
+|---|---|---|
+| jeden řádek nebo příkaz | `// dresscode:ignore` | v kódu |
+| blok | `dresscode:disable` a `dresscode:enable` | v kódu |
+| celý soubor | `dresscode:ignoreFile` | v kódu |
+| cesta | `keep` v přepisu, `excludePaths` | v konfiguraci |
+
+Vedle nich stojí **baseline**, která není výjimkou z rozhodnutí, ale z času. Zaznamená porušení, která dnes ještě neumíte opravit, a hlásit se pak budou už jen ta nová.
+
+Ať zvolíte jakoukoli úroveň, platí jedna věc: **potlačené porušení se neopraví.** Potlačení neznamená jen ticho ve výpisu, ale rozhodnutí skutečně vypne. Baseline funguje jinak a opravě nebrání nikdy, jak popisuje [její oddíl |#baseline].
+
+
+Potlačení na řádku
+==================
+
+Komentář `dresscode:ignore` na konci řádku potlačí porušení na daném řádku. Bez uvedení jména potlačí všechno, s cestou rozhodnutí pouze to jediné a více cest se odděluje čárkou:
+
+```php
+$isEmpty = $value == null; // dresscode:ignore expressions.comparison.loose
+```
+
+Místo celé cesty můžete uvést i sekci, která pokryje všechna rozhodnutí pod sebou: `// dresscode:ignore spacing` umlčí na řádku všechna rozhodnutí o mezerách.
+
+Komentář na samostatném řádku platí pro to, co začíná na řádku pod ním, i když se zápis táhne přes několik řádků. Může to být příkaz nebo člen třídy, ale i jediná položka pole nebo argument: komentář nad první položkou pole kryje jen ji, nikoli celé pole. Tady se vztahuje na celý příkaz:
+
+```php
+// dresscode:ignore multiline.edges.array, multiline.trailingComma.array
+$matrix = [[1, 0, 0],
+	[0, 1, 0],
+	[0, 0, 1]];
+```
+
+Za dvě pomlčky můžete dopsat důvod výjimky. Tento text DressCode nečte, slouží tomu, kdo kód otevře po vás. Stejný formát používá i ESLint a PHP_CodeSniffer:
+
+```php
+// dresscode:ignore upgrading.functions.arraySearchFunctions -- a loop is faster than array_any() on this hot path
+foreach ($kinds as $kind) {
+	if ($this->kind === $kind) {
+		return true;
+	}
+}
+```
+
+Funguje zápis `//`, `#` i `/* */`. Cestu opíšete z výpisu, kde stojí vedle každého nálezu. DressCode místo ní přijímá i název pravidla PHP CS Fixeru či PHP_CodeSnifferu, které dané rozhodnutí pokrývá, a rozumí komentářům `phpcs:ignore`, `phpcs:disable`, `phpcs:enable`, `phpcs:ignoreFile` i anotaci `@phpcsSuppress`. Při přechodu z jiného nástroje tak nemusíte do kódu vůbec sahat a na cesty DressCode je pak převede příkaz [dresscode migrate suppressions |migration#comments].
+
+Jméno, kterému neodpovídá žádné rozhodnutí, nepotlačí nic a běh na to upozorní, aby v kódu nezůstal komentář, který funguje jen naoko:
+
+/--pre .[terminal]
+  Comment `dresscode:ignore noIsNull` names `noIsNull`, which is no decision, section or rule, so it silences nothing.
+\--
+
+
+Potlačení v bloku
+=================
+
+```php
+// dresscode:disable file.longLines
+$expired = 'Your subscription has expired. Renew it in the account settings to keep access to every premium feature of the shop.';
+$declined = 'Your card was declined by the bank. Check the card details or choose another payment method to complete the order.';
+// dresscode:enable
+```
+
+`disable` bez jména vypne všechno až po `enable`; `enable` bez jména zapne vše, co `disable` vypnul. Bez `enable` platí `disable` do konce souboru.
+
+
+Potlačení v celém souboru
+=========================
+
+```php
+<?php // dresscode:ignoreFile
+```
+
+Tento komentář kdekoli v souboru vypne kontrolu pro celý soubor. Hodí se pro generovaný kód, který leží mezi ručně psaným. Když je takových souborů víc, bývá čistší vyloučit je cestou nebo podle obsahu, viz `skipWhen` v [konfiguraci |configuration#Cesty].
+
+
+Vypnutí pro cestu
+=================
+
+Výjimka platná pro celý adresář patří do konfigurace, nikoli do stovky souborů. Rozhodnutí pro takovou cestu vypne [přepis |configuration#Jiné hodnoty pro část projektu] s hodnotou `keep`:
+
+```neon
+overrides:
+	-
+		paths: [legacy]
+		expressions:
+			comparison: keep
+	-
+		paths: [tests/fixtures]
+		file:
+			longLines: keep
+```
+
+Zbytek konfigurace takové soubory dál kontroluje jako obvykle. Celé cesty vynechá `excludePaths`; obě možnosti rozebírá stránka [Konfigurace |configuration#Cesty].
+
+Často ale rozhodnutí pro danou cestu nemá zmizet, jen platit s jinou hodnotou: testy mohou mít mezi metodami jiný odstup než kód aplikace, ale stále nějaký mají. I to přepis zvládne, viz [Jiné hodnoty pro část projektu |configuration#Jiné hodnoty pro část projektu].
+
+
+Vlastní komentáře projektu
+==========================
+
+Pokud už v projektu používáte vlastní komentář označující záměr, například `// intentionally ==` u porovnání, které se nemá zpřísnit, nemusíte ho přepisovat. Klíč `suppressionComments` propojí vzor komentáře s rozhodnutími, která na daném řádku zůstanou zticha, přesně jako kdyby tam stálo `dresscode:ignore`:
+
+```neon
+suppressionComments:
+	'~\bintentionally\s+[!=]=~': expressions.comparison.loose
+```
+
+Vzor je regulární výraz včetně oddělovačů a porovnává se s textem jednoho komentáře, takže `^` značí jeho začátek. Hodnotu tvoří cesta, sekce nebo jejich seznam. Komentář na konci řádku platí pro daný řádek, komentář na samostatném řádku pro příkaz pod ním. Standard `nette` takovou mapu sám obsahuje: `// intentionally ==` umlčí `expressions.comparison.loose` a `// @` zase `mistakes.errorSuppression`.
+
+Položka může nést i ukázku komentáře, který vzor přijímá, a pak se zapisuje formou mapy:
+
+```neon
+suppressionComments:
+	'~^//\s*@\s+\S~':
+		decisions: mistakes.errorSuppression
+		example: '// @ <why>'
+```
+
+Ukázku DressCode sám ověří: za `<why>` dosadí slovo a komentář musí vzoru vyhovovat. Formát `agent` ji pak nabídne AI agentovi u porušení daného rozhodnutí jako způsob, jak oprávněnou výjimku zachovat, se skutečným důvodem na místě `<why>`; `dresscode config` ji vypíše přímo u vzoru. Vyšší [vrstva |configuration#Vrstvy], která použije stejný vzor, nahradí celou položku včetně ukázky.
+
+
+Baseline pro to, co zatím opravit nejde .[#baseline]
+====================================================
+
+Nový standard zavedete v jediném commitu: `dresscode fix` opraví, co opravit jde, a výsledek commitnete zvlášť, jak popisuje návod [Formátování kódu krok za krokem |php-code-style#3. První oprava jako samostatný commit]. Po takovém commitu ale může zbýt práce, kterou za vás žádný nástroj neudělá. Rozhodnutí `types.declaration.parameter: required` žádá typ u každého parametru a vy máte v projektu tři sta funkcí bez typů. U každé z nich musíte rozmyslet, co tam patří, a to zabere týdny. Dokud rozhodnutí nezapnete, přibývají s každým commitem další chybějící typy.
+
+Přesně k tomu slouží baseline: soupis porušení, která dnes ještě opravit neumíte. Rozhodnutí díky ní zapnete hned, stará porušení počkají, až na ně přijde řada, a každé nově vzniklé se ohlásí. Totéž platí pro rizikovou opravu (risky fix), kterou projekt zatím nepovolil, nebo pro řádek překračující limit `file.lineLength`, který DressCode neumí zalomit sám.
+
+U statické analýzy je baseline běžnou praxí, v PHPStanu funguje už léta. PHP CS Fixer ani PHP_CodeSniffer ji ale nemají a požadavek na ni u obou uvízl na stejné otázce: co má s baseline dělat automatická oprava? DressCode na to odpovídá přímočaře: **baseline obsahuje pouze to, co po sobě oprava zanechá.** Co opravit jde, to se opraví, a baseline eviduje zbytek.
+
+Proto ji příkaz `baseline` sestaví až nad kódem, kde už `fix` nemá co měnit. Oba příkazy berou cesty z klíče `paths` v konfiguraci, případně je můžete vypsat jako argumenty:
+
+```shell
+dresscode fix
+dresscode baseline
+```
+
+/--pre .[terminal]
+Baseline with 312 violations written to `dresscode-baseline.neon`.
+\--
+
+Na pořadí záleží. Kdyby měl `fix` ještě co měnit, příkaz `baseline` nezapíše nic, vypíše dotčené soubory a skončí s exit kódem `1`; do baseline totiž nepatří nic, co lze opravit:
+
+/--pre .[terminal]
+Error: The baseline is generated over code a fix leaves alone: a fix would change 3 files. Run `fix` first.
+  src/Cart.php
+  src/Order.php
+  tests/CartTest.php
+See https://dresscode.run/suppressing#baseline
+\--
+
+Rizikové opravy, které mění chování programu a projekt jim nedal svolení v klíči [`fixRisky` |configuration#risky-fixes], do baseline patří, protože je nástroj bez vašeho svolení neprovede.
+
+Rizikové opravy, o kterých by rozhodly [typy z PHPStanu |phpstan-types] nebo jistota ohledně [funkcí ve jmenných prostorech |php-functions-in-namespaces#name-resolution], do ní naopak nepatří: jde pouze o varování a ta zmizí ve chvíli, kdy DressCode dodáte chybějící informace.
+
+Soubor vznikne vedle konfigurace a ve stejném formátu (`.neon` vedle `dresscode.neon`, `.php` vedle `dresscode.php`) a začne platit hned: DressCode jej pod tímto názvem najde sám a hlavička výstupu `check` jej ukáže na řádku `Baseline`. Jiný název nebo umístění určíte klíčem `baseline`. Zadaný soubor pak musí existovat, jinak `check` skončí chybou konfigurace, aby překlep nebo smazaný soubor nemohly baseline potichu vypnout:
+
+```neon
+baseline: qa/dresscode-baseline.neon
+```
+
+Soubor obsahuje verzi formátu a pro každý soubor seznam porušení s cestou rozhodnutí, hláškou a otiskem:
+
+```neon
+version: 2
+files:
+	src/Order.php:
+		-
+			decision: naming.method
+			message: The method `get_total` must be written in camelCase.
+			fingerprint: ea4c48c2e21d2b35
+```
+
+Otisk se počítá z rozhodnutí, obsahu řádku a pořadí porušení daného rozhodnutí na řádku, nikoli z čísla řádku, takže baseline přežije úpravy jinde v souboru. Zpráva součástí otisku není: v záznamu zůstává pro člověka, aby bylo jasné, o co jde, a když ji nová verze DressCode přeformuluje, baseline porušení pozná i nadále. Porušení zapsaná v baseline se nehlásí, shrnutí na konci běhu je však přizná, aby nikdo nechválil císařovy nové šaty:
+
+/--pre .[terminal]
+OK  312 violations in the baseline in 214 files
+\--
+
+Baseline opravám nikdy nebrání. Komentář `dresscode:ignore` říká "tady rozhodnutí nemá pravdu", a proto zastaví i opravu. Baseline naproti tomu říká "tohle zatím neumíme", a co už umíme, není důvod nechávat. Jakmile se porušení z baseline stane opravitelným, například po schválení rizikových oprav daného rozhodnutí, `fix` ho opraví jako kterékoliv jiné.
+
+Jakmile porušení z baseline zmizí, protože ho opravil někdo ručně nebo `fix`, běh vás upozorní, že záznam už ničemu neodpovídá (<code>''1 entry of the baseline no longer matches a violation; regenerate it with `dresscode baseline`.''</code>). Spusťte `fix` a baseline vygenerujte znovu. Nástroj přitom hlásí pouze záznamy ze souborů, které zpracoval, a s přepínačem `--only` jen záznamy spuštěných rozhodnutí, takže kontrola části projektu neoznačí za zastaralé to, co vůbec nekontrolovala. Baseline má postupně ubývat, a jakmile je prázdná, smažte soubor i příslušný řádek z konfigurace.
+
+{{maintitle: Potlačení nálezu stylu PHP kódu a baseline}}
+{{description: Jak v DressCode umlčet rozhodnutí na řádku, v bloku, v souboru nebo pro celou cestu a jak baseline odloží nálezy, které dnes opravit neumíte.}}

@@ -1,0 +1,248 @@
+Typy z PHPStanu
+***************
+
+.[perex]
+Bezztrátový syntaktický strom zná ve vašem kódu každou mezeru i čárku, ale sám o sobě neví, že proměnná `$form` představuje formulář. Pokud v projektu používáte PHPStan, DressCode se ho na to jednoduše zeptá. Získá tím schopnosti, které nástroje na kontrolu stylu kódu nemívají: přepíše zastaralé API knihoven podle reálného typu proměnné, doplní atribut `#[\Override]` k metodám přepisujícím předka a bezpečně pozná, zda je řetězec platným názvem existující třídy.
+
+
+Co strom sám neví
+=================
+
+Pravidlo operující čistě nad syntaktickým stromem vidí, že na řádku stojí přístup ke konstantě `$form::FILLED`. Z jednoho izolovaného souboru však nemá šanci zjistit, čím proměnná `$form` ve skutečnosti je. Pokud jde o formulář z Nette, jehož třída má u této konstanty anotaci `@deprecated use Form::Filled`, má se řádek automaticky přepsat. Pokud jde o jakýkoliv jiný objekt, kód musí zůstat netknutý. Jakákoliv oprava založená na pouhém hádání by byla nebezpečnější než žádná oprava.
+
+Přesnou odpověď zná statická analýza a PHPStan ji ve vašem projektu s největší pravděpodobností už dávno provádí. DressCode proto typy nepočítá sám. Místo toho se přímo dotáže vašeho nainstalovaného PHPStanu, který běží s vaší konfigurací `phpstan.neon` a se všemi vašimi rozšířeními. Výsledky jsou tedy stejně spolehlivé jako analýza, které v projektu každodenně důvěřujete, a zohlední i specifickou magii vašeho frameworku, pokud jí rozumí vaše rozšíření PHPStanu.
+
+
+Zapnutí typů .[#enable]
+=======================
+
+PHPStan i DressCode patří ideálně přímo do projektu, aby se DressCode dotazoval přesně té verze PHPStanu a té konfigurace, se kterými projekt reálně pracuje:
+
+```shell
+composer require --dev phpstan/phpstan dresscode/dresscode
+```
+
+Počítejte s tím, že samotný DressCode vyžaduje ke svému běhu PHP 8.4 nebo novější, takže na tomto PHP musí běžet i váš projekt. Cílová verze PHP, pro kterou je kód psaný, je nezávislá hodnota a může samozřejmě zůstat nižší (podrobnosti najdete v [průvodci instalací |getting-started#Instalace]). Projekt, který na PHP 8.4 neběží, si oba nástroje nainstaluje globálně, jak popisuje odstavec níže.
+
+V konfiguraci pak stačí jediným řádkem určit, odkud se mají informace o typech brát:
+
+```neon
+typeAnalysis: phpstan
+```
+
+To je vše. Klíč `typeAnalysis` vyjadřuje fakt o projektu (podobně jako minimální verze PHP), a žádný preset jej proto nemůže nastavit za vás.
+
+Nepleťte si přitom klíč se sadou `types`: sada říká, že chcete typové deklarace aktivně zapisovat do kódu, kdežto klíč `typeAnalysis` určuje, odkud DressCode čerpá informace o typech, které v kódu už existují.
+
+DressCode se dotazuje PHPStanu nainstalovaného po svém boku, tedy ve stejné složce `vendor`. Pokud máte oba nástroje v závislostech projektu, komunikuje s projektovým PHPStanem. Druhou možností je mít oba nástroje nainstalované globálně:
+
+```shell
+composer global require dresscode/dresscode phpstan/phpstan
+```
+
+Globální PHPStan třídy vašeho projektu i jeho závislostí rovněž bez potíží zná: nepotřebuje je načítat, strukturu si přečte ze zdrojových souborů podle `composer.json` a `vendor/composer/installed.json`. Verze PHPStanu se však bude řídit globální instalací, nikoliv verzí uzamčenou v projektu.
+
+.[note]
+Rozšíření PHPStanu zůstávají ta z vašeho projektu, ať je DressCode nainstalovaný jakkoli: použije to, co registruje `phpstan/extension-installer` vašeho projektu, a třídy těchto rozšíření si načte z jeho složky `vendor`, stejně jako u rozšíření, které `phpstan.neon` includuje cestou do `vendor`. Rozšíření nainstalovaná vedle samotného DressCode se nepoužijí. Rozšíření vyžadující běžící aplikaci (například Larastan provádějící boot frameworku) v globálním režimu fungovat nebudou.
+
+Instalace přes `composer create-project` přinese PHPStan automaticky, protože instaluje i vývojové závislosti DressCode. PHPStan pak aktualizujete příkazem `composer update` přímo ve složce, kam jste DressCode nainstalovali.
+
+Pokud klíč `typeAnalysis` v konfiguraci zapnete, ale vedle DressCode žádný PHPStan nainstalovaný není (např. u globální instalace bez globálního PHPStanu), DressCode na to vypíše varování a běh pokračuje bez typů, přesně tak, jako by klíč chyběl:
+
+/--pre .[terminal]
+Warning: The configuration sets `typeAnalysis: phpstan`, but `phpstan/phpstan` is not installed beside DressCode, so the run goes without the types of the code.
+See https://dresscode.run/types#enable
+\--
+
+Rozhodnutí vyžadující typy, které do konfigurace zapíšete sami, skončí v takovém běhu chybou konfigurace, stejně jako [v běhu bez klíče `typeAnalysis` |#Bez PHPStanu]:
+
+/--pre .[terminal]
+Error: Decision `upgrading.declarations.deprecatedMember` needs the types of the code, but `phpstan/phpstan` is not installed beside DressCode.
+See https://dresscode.run/types#enable
+\--
+
+
+Bez PHPStanu
+============
+
+Bez klíče `typeAnalysis` funguje DressCode naprosto normálně dál, pouze se neuplatní rozhodnutí, která typovou analýzu nezbytně potřebují. Pokud tato rozhodnutí pocházejí z presetu, sady nebo dat balíčku pro upgrade, potichu se přeskočí. Standard `nette`, který několik takových rozhodnutí obsahuje, tak můžete bez obav používat i v projektu, kde PHPStan vůbec nemáte. Příkaz `dresscode config` u nich přehledně uvede důvod:
+
+/--pre .[terminal]
+classes:
+	overridingMethod:
+		parentCallOnly: forbidden               # dresscode/cleanup, no effect: types
+...
+hygiene:
+	strlenEmptyTest: forbidden                  # dresscode/cleanup, no effect: types
+...
+literals:
+	classNameInString: forbidden                # dresscode/cleanup, no effect: types
+\--
+
+Pokud byste však takové rozhodnutí zapsali do své konfigurace výslovně sami, skončí běh chybou konfigurace. Chtěli jste totiž chování, které běh bez PHPStanu nemůže garantovat, a kontrola by vám lživě tvrdila, že kód je v naprostém pořádku:
+
+/--pre .[terminal]
+Error: Decision `upgrading.declarations.deprecatedMember` needs the types of the code; set `typeAnalysis: phpstan` in the configuration and install `phpstan/phpstan` beside DressCode.
+See https://dresscode.run/types#enable
+\--
+
+
+Co tím získáte
+==============
+
+Představme si presenter, který využívá zastaralé API Nette a několik starších postupů, a prověřme jej touto konfigurací:
+
+```neon
+use:
+	- nette
+	- deprecations
+
+typeAnalysis: phpstan
+
+upgrading:
+	classes:
+		Override: required
+```
+
+Zpráva každého nálezu stojí v komentáři na příslušném řádku:
+
+```php .[before]
+final class SignPresenter extends Presenter
+{
+	protected function startup(): void  // The method overriding `Nette\Application\UI\Presenter::startup()` must be marked with `#[\Override]`.
+	{
+		parent::startup();
+		$this->setLayout('sign');
+	}
+
+
+	protected function createComponentSignInForm(): Form
+	{
+		$form = new Form;
+		$form->addText('name')
+			->setAttribute('autofocus')  // Method `Nette\Forms\Controls\BaseControl::setAttribute()` is deprecated: use setHtmlAttribute().
+			->addRule($form::FILLED, 'Enter your name');  // Constant `Nette\Forms\Form::FILLED` is deprecated: use Form::Filled.
+		return $form;
+	}
+
+
+	public function isAnonymous(string $name): bool
+	{
+		return strlen($name) === 0;  // Useless `strlen()`, because `=== ''` says the same.
+	}
+
+
+	public function getRepositoryClass(): string
+	{
+		return 'App\Model\UserRepository';  // The class name must be written `App\Model\UserRepository::class` instead of a string.
+	}
+}
+```
+
+A takto vypadá kód po automatické opravě:
+
+```php .[after]
+final class SignPresenter extends Presenter
+{
+	#[Override]
+	protected function startup(): void
+	{
+		parent::startup();
+		$this->setLayout('sign');
+	}
+
+
+	protected function createComponentSignInForm(): Form
+	{
+		$form = new Form;
+		$form->addText('name')
+			->setHtmlAttribute('autofocus')
+			->addRule($form::Filled, 'Enter your name');
+		return $form;
+	}
+
+
+	public function isAnonymous(string $name): bool
+	{
+		return $name === '';
+	}
+
+
+	public function getRepositoryClass(): string
+	{
+		return App\Model\UserRepository::class;
+	}
+}
+```
+
+Každý z pěti nálezů potřeboval vědět něco, co ze samotného textu souboru nelze vyčíst. (Že z `#[\Override]` zbylo `#[Override]`, způsobil standard `nette`, který v souboru bez jmenného prostoru píše globální jména bez lomítka.)
+
+- **Zastaralé API** přepisuje rozhodnutí `upgrading.declarations.deprecatedMember` podle anotací `@deprecated` přímo v kódu knihovny. Přitom se řídí třídou, která konstantu či metodu skutečně deklaruje (nikoliv tím, jak je zapsána v kódu). Zápis `$form::FILLED` se tedy přepíše naprosto stejně jako `Form::FILLED` a hláška u `setAttribute()` správně jmenuje třídu `BaseControl`, přestože se metoda volá nad instancí textového pole. Zastaralé třídy přepisuje obdobně rozhodnutí `upgrading.declarations.deprecatedClass`. Typy potřebuje i většina přepisů podle [dat pro upgrade |replacement-maps#Soubory s daty].
+- **Atribut `#[\Override]`** z PHP 8.3 doplní rozhodnutí `upgrading.classes.Override: required` ke každé metodě, která přepisuje metodu rodičovské třídy. PHP pak samo nahlásí fatální chybu, pokud by rodič metodu v budoucnu přejmenoval a vaše metoda by potichu přestala cokoliv přepisovat. Implementaci abstraktních metod či metod rozhraní rozhodnutí záměrně vynechává, protože ty hlídá PHP striktně i bez atributu.
+- **Názvy tříd v řetězcích** převede rozhodnutí `literals.classNameInString` na bezpečný zápis `::class` výhradně tehdy, pokud třída, rozhraní či enum daného jména v projektu skutečně existuje. IDE pak název spolehlivě najde při jakémkoliv budoucím refaktoringu. Ekvivalentní pravidlo `class_keyword` v PHP CS Fixeru tuto jistotu podle své vlastní dokumentace nabídnout nemůže, protože nad pouhými tokeny netuší, jaké třídy projekt obsahuje.
+- **Test na prázdný řetězec** `strlen($name) === 0` přepíše rozhodnutí `hygiene.strlenEmptyTest` na `$name === ''` pouze tam, kde je proměnná `$name` prokazatelně řetězcem. U jiného datového typu by se oba zápisy mohly chovat odlišně.
+
+Typy využívá i rozhodnutí `classes.overridingMethod.parentCallOnly`, které maže metody, jež pouze beze změny přeposílají parametry stejnojmenné metodě předka. Typová analýza prověří, zda volající kód vůbec může takovou metodu od rodičovské odlišit: rodič ji musí deklarovat se stejnou viditelností, shodnými parametry i návratovým typem. Oprava je přesto riziková (risky fix), protože předek, který čte `func_get_args()`, by po smazání metody dostal i argumenty navíc; provede se až po schválení v klíči `fixRisky`.
+
+Bez typů se neobejdou ani kontroly hlídající správnou dědičnost po upgradu knihoven: `classes.overridingMethod.signature` přizpůsobí metodu potomka nové signatuře předka, `mistakes.finalParent` nahlásí potomka třídy, která se nově stala `final`, a `mistakes.unimplementedAbstractMethod` odhalí abstraktní metodu, kterou potomek dosud neimplementuje.
+
+Celá řada dalších rozhodnutí funguje i bez typů, ale s nimi bezpečně opraví i to, co by jinak kvůli neznámému typu hodnoty bylo rizikové:
+
+| rozhodnutí | co s typy pozná |
+|---|---|
+| `upgrading.functions.arraySearchFunctions` | že cyklus prochází pole; cyklus přes objekt nechá na pokoji |
+| `expressions.comparison.loose`, `upgrading.syntax.match`, `mistakes.strictArgument` | že se porovnávají celá čísla, booleany nebo enumy, u nichž volné i striktní porovnání dává totéž |
+| `expressions.assignment.addingOne` | že jde o číslo |
+| `upgrading.functions.get_debug_type` | řetězec nebo pole |
+| `expressions.assignment.targetInValue` | běžnou vlastnost, kterou smí operátor `??=` nechat nezapsanou |
+| `expressions.coalesce` | vlastnost či pole, k nimž se nepřistupuje přes magické metody |
+| `upgrading.syntax.pipe` | že metoda nepřebírá parametr referencí; bez typů je přepis na pipe operátor rizikový |
+| `classes.staticMethod` | skutečného předka |
+| `upgrading.api.attributeForMember` | i třídu, která předka dědí nepřímo, třeba model odvozený z vašeho `BaseModel`; bez typů jen třídu, která ho jmenuje v `extends` či `implements` |
+| `upgrading.api.attributeForMember`, `upgrading.api.attributeForAnnotation` | atribut, jehož konstruktoru by chyběl povinný argument; první z nich i rozhraní zděděné po rodiči, druhý u masky jmenného prostoru i cílovou třídu, která neexistuje nebo není atributem |
+
+Rozhodnutí vyžadující typy nemusíte v konfiguraci zapínat jednotlivě: jsou přirozenou součástí [sad |configuration#Standardy a sady] `cleanup`, `deprecations` a `modernizations` a klíč `typeAnalysis` jim jednoduše dodá potřebná data. Standard `nette` řeší hygienu kódu automaticky, takže mu stačí přidat klíč a sady `deprecations` a `modernizations` (ty v něm standardně nejsou, protože modernizace na nové verze PHP a knihoven je krok, který pouštíte podle vlastní potřeby):
+
+```neon
+typeAnalysis: phpstan
+
+use:
+	- nette
+	- deprecations
+	- modernizations
+```
+
+U jiného standardu připojíte sady vedle něj:
+
+```neon
+typeAnalysis: phpstan
+
+use:
+	- perCs
+	- cleanup
+	- deprecations
+	- modernizations
+```
+
+
+Jak to spolu funguje
+====================
+
+DressCode kvůli typové analýze nikdy neopouští svůj bezztrátový syntaktický strom. Strom vytiskne do paměti, nechá PHPStan tento kód zanalyzovat a odvodit typy, a každou odpověď přesně přiřadí ke správnému uzlu podle jeho pozice v souboru. Jednotlivá pravidla se pak dotazují přímo uzlu: jaký objekt toto volání představuje, kterou konkrétní metodu volá a jak vypadá její deklarace. PHPStan sám o sobě nic nepřepisuje ani nehlásí, pouze dodává fakta. Vlastní úpravy provádí výhradně DressCode, se všemi mezerami, odsazením a komentáři na svých původních místech.
+
+Tato analýza přirozeně něco stojí: každý soubor projde dvěma parsery a PHPStan pro něj musí spočítat typy. Běh s `typeAnalysis: phpstan` je proto znatelně pomalejší než kontrola čistě na úrovni stromu. Výsledky se sice ukládají do cache, s typy ale ušetří čas jen tehdy, když se od minulého běhu v projektu nic nezměnilo.
+
+Typy souboru totiž závisí i na tom, co deklarují ostatní soubory projektu. Když metoda ve vaší třídě získá anotaci `@deprecated`, soubory, které ji volají, se nezmění, a přesto v nich přibude nález. Do otisku cache proto s typy patří časy a velikosti všech souborů v analyzovaných cestách, `phpstan.neon` i soubory, které z něj PHPStan načítá, a nainstalované balíčky. Jakmile se kterýkoliv z nich změní, cache se zahodí celá. Verdikt z cache tak platí i po pullu nebo rebase a přepínač `--no-cache` kvůli správnosti nepotřebujete. Cenou je, že po každé úpravě kódu se znovu kontroluje celý projekt.
+
+.[note]
+V CI cache s typy nic neušetří, protože čerstvý checkout dá každému souboru nový čas. Jak spustit kontrolu s typy v CI, popisuje [Průběžná integrace |continuous-integration#Projekt s typy].
+
+
+Kam dál
+=======
+
+- [Přechod na novější PHP |upgrading-php], přehled všech syntaktických modernizací na novější verze jazyka.
+- [Konfigurace |configuration], jak se klíč `typeAnalysis` skládá s presety a přepisy pro části projektu.
+
+{{maintitle: Typy z PHPStanu pro bezpečnější opravy a upgrady PHP kódu}}
+{{description: S PHPStanem v projektu zná DressCode typy vašeho kódu: přepíše zastaralé API knihoven, doplní #[\Override] a pozná, že řetězec je jméno existující třídy. Stačí jeden řádek konfigurace.}}

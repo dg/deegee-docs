@@ -1,0 +1,176 @@
+Přechod na PHP 8.6
+******************
+
+.[perex]
+DressCode převede kód na PHP 8.6, i když sám běží na PHP 8.4 nebo 8.5. Z `max(0, min(5, $votes))` udělá `clamp($votes, 0, 5)` a z `fn($x) => str_pad($x, 10, '-')` částečnou aplikaci funkce (partial function application) `str_pad(?, 10, '-')`. Co PHP 8.6 zavrhlo, to opraví nebo ohlásí.
+
+
+Jak to vypadá
+=============
+
+Tato třída vznikla pro PHP 8.5 a projekt teď přechází na PHP 8.6. Konfigurace doplňuje ke standardu sady `modernizations` a `deprecations`, `nameResolution: certain` DressCode ujišťuje, že jmenné prostory projektu žádné vlastní funkce nedeklarují, a klíč `targets` nastavuje cílovou verzi PHP, kterou by si jinak vzal z `composer.json`:
+
+```neon
+use:
+	- perCs
+	- modernizations
+	- deprecations
+
+nameResolution: certain
+
+targets:
+	php: '8.6'
+```
+
+```php .[before]
+final class Rating
+{
+    /** @param list<int> $votes */
+    public function __construct(
+        private array $votes,
+    ) {
+        return $this;
+    }
+
+    public function stars(int $votes): int
+    {
+        return max(0, min(5, $votes));
+    }
+
+    /**
+     * @param list<string> $names
+     * @return list<string>
+     */
+    public function labels(array $names): array
+    {
+        return array_map(fn($name) => str_pad($name, 10, '-'), $names);
+    }
+
+    public function isValid(mixed $value): bool
+    {
+        return is_integer($value);
+    }
+}
+```
+
+Po jediném spuštění `dresscode fix`:
+
+```php .[after]
+final class Rating
+{
+    /** @param list<int> $votes */
+    public function __construct(
+        private array $votes,
+    ) {}
+
+    public function stars(int $votes): int
+    {
+        return clamp($votes, 0, 5);
+    }
+
+    /**
+     * @param list<string> $names
+     * @return list<string>
+     */
+    public function labels(array $names): array
+    {
+        return array_map(str_pad(?, 10, '-'), $names);
+    }
+
+    public function isValid(mixed $value): bool
+    {
+        return is_integer($value);
+    }
+}
+```
+
+Za každou úpravou stojí jedna novinka z PHP 8.6: funkce `clamp()`, částečná aplikace se zástupným znakem `?` a návratová hodnota z konstruktoru, kterou PHP 8.6 zavrhlo. Bez `return` zůstane tělo konstruktoru prázdné a standard jej zapíše jako `{}`. Funkce `is_integer()` zůstává a pouze se ohlásí: sada `deprecations` zastaralé funkce nepřepisuje, na `is_int()` by ji upravila až sada `cleanup`.
+
+
+Co se přepíše
+=============
+
+Sada `modernizations` přepíše kód na novinky z PHP 8.6. Každá položka představuje samostatné rozhodnutí, které si projekt může zapnout i jednotlivě.
+
+| novinka | před | po | oprava |
+|---|---|---|---|
+| `clamp()`, `upgrading.functions.clamp` | `max(0, min(5, $votes))` | `clamp($votes, 0, 5)` | opraví se; riziková, pokud nejsou obě meze čísla, protože `clamp()` odmítne minimum větší než maximum |
+| částečná aplikace, `upgrading.syntax.firstClassCallables` | `fn($x) => str_pad($x, 10, '-')` | `str_pad(?, 10, '-')` | opraví se; riziková, kde by se argument vyhodnotil dřív nebo předal referencí |
+| krok pipe operátoru, `upgrading.syntax.pipe` | `$s \|> trim(...)` | `$s \|> trim(?)` | opraví se |
+| `#[\Override]` na konstantě a případu výčtu, `upgrading.classes.Override` | `public const TABLE = 'children';` | `#[\Override] public const TABLE = 'children';` | v žádné sadě, zapněte si ho sami; potřebuje typy |
+| `readonly` s výchozí hodnotou, `mistakes.readonlyProperty` | `private int $limit = 10;` | `private readonly int $limit = 10;` | v žádné sadě; jen kde vlastnost nikdo nezapisuje |
+
+Částečná aplikace spadá pod stejné rozhodnutí jako first-class callable `strlen(...)` z PHP 8.1: closure (anonymní funkce), která pouze předává parametry jedinému volání, se promění na samotné volání s `?` na místě každého parametru. Closure, která dělá cokoliv navíc, má typovaný parametr, parametr s výchozí hodnotou nebo čte proměnné z vnějšího rozsahu, zůstane beze změny.
+
+Formou částečné aplikace se zapisují i jednotlivé kroky pipe operátoru z PHP 8.5: zápis `$s |> trim(...)` se změní na `$s |> trim(?)` a vypadá pak stejně jako krok s více argumenty, například `$s |> str_replace('a', 'b', ?)`. Pipe operátor předává jedinou hodnotu a PHP oba tvary přeloží na shodné volání funkce. Kód proto dělá přesně totéž a oprava nenese žádné riziko.
+
+.[note]
+Každé rozhodnutí přesně ví, ve které verzi PHP daná konstrukce přibyla. Dokud `composer.json` povoluje i PHP 8.5, přepisy pro verzi 8.6 tiše čekají a `dresscode config` u nich ukáže, že nemají žádný vliv.
+
+
+Co PHP 8.6 zavrhlo
+==================
+
+Sada `deprecations` opraví vše, co má přímou náhradu, a zbytek ohlásí i s verzí, která daný prvek zavrhla. Stejně jako přepisy na nové prvky se řídí dolní mezí v `composer.json`: zavržené věci z PHP 8.6 se ozvou teprve ve chvíli, kdy projekt vyžaduje aspoň PHP 8.6.
+
+| zavržené | DressCode |
+|---|---|
+| hodnota vrácená z konstruktoru nebo destruktoru | opraví se: `return $this;` zmizí, vrácené volání zůstane jako příkaz, takže zůstane i jeho účinek |
+| konstruktor nebo destruktor, který je generátor | ohlásí se |
+| `return` ve `finally` | ohlásí se |
+| jména `let` a `is` pro třídu, funkci nebo konstantu, `readonly` pro funkci, `namespace` pro konstantu třídy | ohlásí se, nic se nepřejmenuje |
+| `doubleval()`, `is_double()`, `is_integer()`, `is_long()` | ohlásí se; sada `cleanup` je přepíše na `floatval()`, `is_float()` a `is_int()` |
+| `mb_ereg()` a další funkce `mb_ereg*`, `mb_split()`, `mb_regex_encoding()`, `mb_regex_set_options()` | ohlásí se |
+| `spl_object_hash()`, `strcoll()`, `metaphone()`, `spl_classes()`, `mysqli_get_charset()`, `mysqli_stmt_init()` | ohlásí se: žádná náhrada se nechová stejně |
+| třetí argument `define()` | opraví sada `cleanup`: argument zmizí |
+| `?array` jako návratový typ `__debugInfo()` | opraví sada `correctness`: `array` |
+
+Nález uvádí i přesnou verzi PHP, která danou věc zavrhla:
+
+/--pre .[terminal]
+src/Rating.php:28:16: error: Function `is_integer()` is deprecated: since PHP 8.6. [upgrading.php.deprecatedApi]
+\--
+
+
+Rizikové opravy
+===============
+
+Úprava, která by mohla změnit chování programu, se pouze ohlásí a provede se až po uvedení příslušného rozhodnutí v seznamu `fixRisky`. Podobné případy mají jak přepis na `clamp()`, tak náhrada closure za částečnou aplikaci. Funkce `clamp()` skončí chybou, pokud je minimum větší než maximum, zatímco `max($lo, min($x, $hi))` potichu vrátí hodnotu; pokud tedy meze nejsou čísla, oprava počká. Částečná aplikace zase vyhodnocuje své argumenty už při vytvoření, nikoliv až při volání, takže přepis `fn($x) => array_slice($x, 0, $this->limit)` rovněž vyčká na schválení:
+
+```neon
+fixRisky:
+	- upgrading.functions.clamp
+	- upgrading.syntax.firstClassCallables
+```
+
+.[warning]
+Nekvalifikované volání `min()` uvnitř jmenného prostoru může představovat funkci z tohoto jmenného prostoru. Dokud konfigurace neobsahuje `nameResolution: certain`, čekají přepisy takových volání jako rizikové, viz [Funkce a konstanty ve jmenných prostorech |php-functions-in-namespaces].
+
+
+Syntaxe PHP 8.6 na starším PHP
+==============================
+
+DressCode rozumí syntaxi PHP 8.6, i když zrovna běží na PHP 8.4 nebo 8.5. Jeho parser [PhpSyntax |phpsyntax:] doplňuje tokeny, které běžící interpret ještě nezná, takže soubor se `str_pad(?, 10, '-')` zpracuje jako jakýkoliv jiný a pravidla vašeho standardu jej normálně naformátují. Kód tak můžete ve vývojové větvi upravit dřív, než na PHP 8.6 přejde samotný server.
+
+
+Krok za krokem
+==============
+
+DressCode k upgradu potřebuje konfiguraci `dresscode.neon`; pokud ji projekt ještě nemá, změří ji z kódu `dresscode init`.
+
+1. Začněte s čistým pracovním stromem v Gitu, aby diff ukázal jen změny provedené DressCode.
+2. V `composer.json` zvedněte `require.php` na `^8.6`, a pokud ho projekt definuje, upravte i `config.platform.php`.
+3. Podívejte se příkazem `dresscode check`, kolik míst se bude měnit, a pusťte `dresscode fix`. Konfigurace k tomu potřebuje sady `modernizations` a `deprecations`. Když je v ní mít nechcete, použijte `dresscode fix --use modernizations --use deprecations --only modernizations --only deprecations`.
+4. Projděte, co zůstalo na vás. O provedení čekajících rizikových oprav rozhodnou typy, `nameResolution`, nebo vy.
+5. Výsledek uložte do samostatného commitu bez dalších věcných změn.
+
+
+Kam dál
+=======
+
+- [Přechod na novější PHP |upgrading-php], přehled ostatních verzí od PHP 8.0 výše.
+- [Typy z PHPStanu |phpstan-types], s nimiž atribut `#[\Override]` získají i konstanty.
+- [Sekce upgrading |decisions/upgrading] s kompletním katalogem rozhodnutí pro novější PHP.
+
+{{maintitle: Přechod na PHP 8.6: automatický přepis kódu}}
+{{description: Přechod na PHP 8.6: DressCode přepíše kód na clamp() a částečnou aplikaci funkcí a opraví nebo ohlásí, co PHP 8.6 zavrhlo.}}

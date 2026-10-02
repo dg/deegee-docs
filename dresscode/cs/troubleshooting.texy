@@ -1,0 +1,79 @@
+Řešení potíží
+*************
+
+.[perex]
+Čistý výsledek, který čistý být nemá, hlášení o pravidlech, která se neustálí, nebo editor, který po uložení vrátí změny z DressCode: ke každé takové situaci tu najdete příčinu i nápravu.
+
+
+Proč je čisto, i když nemá být
+==============================
+
+Běh skončil stavem `OK`, i když víte, že neměl. Odpověď hledejte v hlavičce a ve shrnutí:
+
+- **`OK  36 violations in the baseline`**: porušení v kódu jsou, ale [baseline |suppressions-and-baseline#baseline] je má na seznamu. Vygenerujte ji znovu, nebo ji z konfigurace vyřaďte.
+- **Soubor není v rozsahu kontroly.** Kolik souborů se kontroluje, říká hlavička. Co se vynechává ve výchozím stavu a jak funguje `excludePaths`, popisuje stránka [Konfigurace |configuration#Cesty]. Pamatujte, že vyloučené cesty se jen sčítají: jakmile cestu jednou vyloučíte, žádná další vrstva ji zpátky nezahrne.
+- **Rozhodnutí se neuplatní.** Příkaz `dresscode config` vypíše u každého rozhodnutí nastavenou hodnotu i vrstvu, která ji určila. U neaktivních rozhodnutí přidá i důvod: `no effect: php`, když pravidlo vyžaduje novější PHP, než je cílová verze projektu, `no effect: types`, když potřebuje typy a konfigurace je nemá, a tak dále. Rozhodnutí, které nezmiňuje standard, sada ani konfigurace, má hodnotu `keep` a nic nevynucuje. Jaké hodnoty přijímá a jak k němu přistupují jednotlivé standardy, zjistíte přes `dresscode explain <cesta>`.
+- **Pravidlo se vynechalo kvůli verzi PHP.** Pravidlo pro novější syntaxi se při nižší cílové verzi projektu samo vypne. Pokud jeho rozhodnutí výslovně uvádí vaše konfigurace, běh vás na to upozorní varováním. Cílovou verzi ukazuje hlavička výpisu, například <code>''Target PHP 8.2 from `composer.json`''</code>. Pokud hlásí <code>''PHP 8.0 by default, `composer.json` names no PHP version in `require`''</code>, i když `composer.json` máte, nepodařilo se nejnižší verzi z `require.php` vyčíst, třeba proto, že podmínka nemá spodní mez (`<8.4`, `*`). V takovém případě nastavte verzi klíčem `targets: {php: '8.2'}`; podrobnosti najdete v kapitole [Verze PHP a balíčků |configuration#Verze PHP a balíčků].
+- **Oprava je riziková.** Ve shrnutí stojí například <code>''1 risky fix waits, the type is unknown: set `typeAnalysis: phpstan`''</code>: jde o rizikovou opravu (risky fix), která by mohla změnit chování programu, a `fix` ji proto pouze ohlásil. Věta ve shrnutí přesně vysvětluje, co by o bezpečnosti rozhodlo, a odkaz za ní vede do dokumentace. Co rizikovou opravu rozhoduje a jak ji povolit, popisuje část [Varování a rizikové opravy |configuration#risky-fixes].
+- **Pravidlo jen varuje.** Klíč `severity` změkčil závažnost na `warning` (standardy `psr12` a `perCs` to dělají u `file.longLines`), takže nálezy nesou označení `warning` a nemění exit kód. Práh pro selhání určíte přepínačem `--max-warnings`. Příkaz `dresscode config` takové rozhodnutí označí poznámkou `only warns`.
+- **Cache.** Soubor se stejnou cestou, stejným obsahem i stejnou konfigurací se přeskočí. Konfigurace, baseline i soubory vlastních pravidel projektu jsou součástí klíče cache, takže jejich změna cache zneplatní sama.
+- **Potlačení v kódu.** `dresscode:ignore` i `phpcs:ignore` platí i pro opravu a `dresscode:disable` bez `enable` trvá až do konce souboru. Rozhodnutí v komentáři pište celou cestou jako v konfiguraci (`mistakes.strictArgument`), případně jen sekcí, která potlačí všechno pod sebou; jiný zápis, třeba `strict-calls`, DressCode nepozná a komentář nepotlačí nic.
+
+
+Hlášky, které stojí za vysvětlení
+=================================
+
+**<code>''No `dresscode.neon` or `dresscode.php` found in `/var/www/shop` or above it, so there is no dress code to check against. Run `dresscode init` to have one made to measure from the code, or name a standard with `--use`.''</code>** DressCode sám žádný styl nenosí, a proto bez konfigurace kód nekontroluje ani neopravuje. Konfiguraci naměří z vašeho kódu příkaz [`dresscode init` |generate-configuration]; pro rychlé vyzkoušení stačí vybrat standard přepínačem `--use`, například `--use perCs`. Pokud se tato hláška objeví i v projektu s existující konfigurací, zkontrolujte pracovní adresář: DressCode hledá konfigurační soubor od aktuální složky směrem nahoru, nikoliv podle umístění kontrolovaných souborů, takže při spuštění mimo projekt na něj nenarazí. Spusťte příkaz z kořene projektu, nebo předejte cestu ke konfiguraci přepínačem `--config`.
+
+**`No paths given and none configured.`** Bez konfiguračního souboru musíte cesty zadat na příkazové řádce; se souborem stačí klíč `paths`.
+
+**<code>''Key `no_unused_imports` is unknown. It is the name of a rule of another tool, covered by `imports.unused`; `dresscode migrate config` translates a configuration of another tool.''</code>** Do konfigurace i na příkazovou řádku patří cesty rozhodnutí DressCode; názvy z jiných nástrojů lze použít pouze v potlačovacích komentářích. Hlášení vám cizí název rovnou přeloží a celý původní konfigurační soubor převede příkaz [migrate config |migration#migrate-config].
+
+**<code>''Key `imports.unsed` is unknown; write `imports.unused`.''</code>** Překlep v cestě; hláška nabídne nejbližší známou. Když cesta patří do sekce pluginu, třeba `acme.debugCalls`, a hláška ji nezná, chybí plugin v klíči `use`: není tam jeho třída ani jméno balíčku, který ho přináší.
+
+**<code>''Package `acme/code-style` brings the plugin `Acme\CodeStyle\Plugin`, which loads only where `use` names the package or the plugin; skipped.''</code>** V projektu je nainstalovaný balíček s pluginem, ale konfigurace ho zatím nepovolila. Plugin obsahuje kód, který se spouští při každé kontrole, a proto se načte teprve ve chvíli, kdy název balíčku nebo třídu pluginu zapíšete do klíče `use`; viz [Pluginy |configuration#Pluginy].
+
+**<code>''Name `types` is both a section of decisions and the preset `dresscode/types`; write `types.*` for the section or `dresscode/types` for the preset.''</code>** Zadaný název v `--only`, `fixRisky` nebo `severity` označuje sekci i sadu a DressCode nedokáže určit, kterou z nich myslíte. Upřesněte zápis: `types.*` vybere sekci, `dresscode/types` zvolí sadu. Žádná jiná sekce stejný název se sadou nesdílí; sady `cleanup` a `correctness` mají své sekce pojmenované `hygiene` a `mistakes`.
+
+**<code>''Decision `classes.overridingMethod.signature` needs the types of the code; set `typeAnalysis: phpstan` in the configuration and install `phpstan/phpstan` beside DressCode.''</code>** V konfiguraci jste uvedli rozhodnutí, jehož pravidlo potřebuje znát typy, projekt ale typovou analýzu zapnutou nemá. Ze standardu nebo sady by se takové rozhodnutí tiše neuplatnilo, v konfiguraci jste si ho však vyžádali výslovně, a proto běh skončí chybou konfigurace s exit kódem `3`. Nastavte podle nápovědy klíč `typeAnalysis: phpstan`, nebo rozhodnutí ze souboru odstraňte; podrobnosti popisuje stránka [Typy z PHPStanu |phpstan-types].
+
+**<code>''Key `file.lineLength` does not take `abc`; write a count from `1` or `none`.''</code>** Hodnota leží mimo obor, který rozhodnutí bere; hláška napoví, co bere. Celý obor i s významem každého slova vypíše `dresscode explain file.lineLength`.
+
+**<code>''The file changed while it was being fixed, so it was not written; run `fix` again.''</code>** Soubor během opravy uložil editor nebo jiný externí nástroj. DressCode těsně před zápisem ověřuje, zda soubor stále obsahuje původní text, a pokud se obsah mezitím změnil, nezapíše nic, aby nepřepsal vaše úpravy. Tento stav se ohlásí jako selhání souboru (exit kód `2`); stačí příkaz `fix` spustit znovu.
+
+**Soubor se syntaktickou chybou** se vypíše s číslem řádku a exit kód je `1`, stejně jako u porušení. DressCode ho neopravuje, ale ani mlčky nepřeskočí: na kódu, který PHP nepřijme, styl měřit nelze.
+
+**<code>''Warning: 3 entries of the baseline no longer match a violation; regenerate it with `dresscode baseline`.''</code>** znamená, že porušení z baseline v kódu už není: opravil ho někdo ručně, nebo `fix`, jakmile se stalo opravitelným. Nic se neděje, baseline jen vygenerujte znovu; podrobnosti najdete v oddílu [Baseline |suppressions-and-baseline#baseline].
+
+**<code>''Baseline file `/var/www/shop/dresscode-baseline.neon` is not of the version this DressCode writes; generate it again with `dresscode baseline`.''</code>** Soubor baseline nezačíná hlavičkou `version: 2`, které DressCode rozumí, a běh proto skončí s exit kódem `3`. Původní soubor smažte, spusťte `fix` a příkazem `dresscode baseline` nechte vytvořit nový.
+
+
+Hlášky vlastních pravidel a pluginů
+===================================
+
+Na tyto hlášky narazíte pouze tehdy, když projekt využívá vlastní pravidla nebo pravidla z pluginu.
+
+**<code>''Rule `Acme\CodeStyle\NoDebugCallsRule` declares no decision.''</code>** Pravidlo z klíče `rules` nebo z pluginu nevrací z `getDecisions()` žádné rozhodnutí. Každé porušení se hlásí pod rozhodnutím, a tak pravidlo aspoň jedno mít musí; viz [Pravidlo do detailu |rule-contract#Rozhodnutí, která pravidlo prosazuje].
+
+**<code>''Rules `Acme\CodeStyle\OneRule` and `Acme\CodeStyle\TwoRule` do not converge in `src/Cart.php`.''</code>** Dvě pravidla se přetahují o stejný kód: jedno provede změnu, druhé ji vrátí zpět a syntaktický strom se tak dostane do stavu, ve kterém už během běhu jednou byl. Jádro tento cyklus odhalí, soubor označí jako selhání (exit kód `2`) a nic do něj nezapíše. Vestavěná pravidla se vzájemně nekříží, hlášení proto ukazuje na vlastní pravidlo nebo na plugin a jmenuje obě strany sporu. Pod textem se obvykle zobrazí diff obou stavů ukazující, na čem se pravidla neshodnou. Než konflikt vyřešíte, nastavte rozhodnutí jednoho z nich na `keep`. Kdyby se spor týkal dvou vestavěných pravidel, jde o chybu v DressCode; "nahlaste ji":https://github.com/dg/dresscode/issues i s přiloženým diffem. .[#no-convergence]
+
+**<code>''Rule `Acme\CodeStyle\NoDebugCallsRule` is faulty: it changed the file without reporting a violation.''</code>** (nebo `after a suppressed report`) znamená porušení kontraktu pravidla: každá změna stromu musí přijít až po volání `report()`, které vrátilo `true`. U vestavěných pravidel to hlídá `RuleTester`, u vlastního pravidla jde o chybu v něm. Přepínač `--strict-rules` z takového varování udělá chybu, aby v testech neprošlo bez povšimnutí.
+
+**Chyba konfigurace o dvou pravidlech, která chtějí rozhodovat o téže mezeře.** Dvě [pravidla pro bílé znaky |whitespace-rules] si nárokují totéž místo; jádro to odmítne, protože jinak by výsledek závisel na pořadí. Pevné nároky porovná hned u prvního zpracovaného souboru, a když pravidlo o svém nároku rozhoduje až podle kódu, ohlásí spor v místě, kde se oba nároky sejdou. Stát se to může jen s pravidlem z pluginu nebo s vlastním pravidlem projektu.
+
+**Změnu souboru, ze kterého čte továrna pravidla, cache nezachytí.** Soubory s kódem vlastních pravidel tvoří součást klíče cache, pravidlo vytvořené továrnou, která čte data z jiného souboru mimo konfiguraci, ale představuje výjimku: když se takový soubor změní, spusťte kontrolu s přepínačem `--no-cache`.
+
+
+Editor vrací opravy
+===================
+
+Když editor při uložení soubor přeformátuje a smaže úpravy z `dresscode fix`, přetahují se o něj dva různé nástroje: DressCode a interní formátovač editoru. Vypněte vestavěné formátování PHP v PhpStormu nebo výchozí formátovač PHP ve VS Code, případně zakažte alespoň formátování při uložení. Jak nastavit DressCode jako hlavní formátovač v editoru, popisuje stránka [Editory a IDE |editors].
+
+
+Konce řádků
+===========
+
+Hlášení `Expected LF line endings, CRLF found.` znamená, že konfigurace nebo preset vyžaduje konkrétní zakončení řádků (`file.lineEnding: LF`), zatímco soubor používá jiné; nález se hlásí jednou pro celý soubor. Pokud chcete konce řádků ponechat a pouze zajistit jejich jednotnost uvnitř každého souboru, nastavte `file.lineEnding: majority`, což je i výchozí volba všech pěti standardů. V prostředí Windows, kde konce řádků převádí Git, nechte tuto práci na něm a držte se hodnoty `majority`: soubor v pracovním stromu pak zůstane s konci CRLF a DressCode na ně nesáhne.
+
+{{maintitle: Řešení potíží s DressCode: hlášky a nápravy}}
+{{description: Proč kontrola DressCode nic nehlásí, co znamenají hlášky o pravidlech, která se neustálí, a jak ji sladit s formátovačem v editoru a s konci řádků.}}

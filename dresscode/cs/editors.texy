@@ -1,0 +1,187 @@
+Editory a IDE: PhpStorm a VS Code
+*********************************
+
+.[perex]
+Formátování PHP při uložení funguje v PhpStormu, VS Code, Zedu, Helixu, Neovimu i Emacsu už dnes, a to bez jakéhokoliv rozšíření psaného pro DressCode. Stačí pár řádků nastavení. Jen nezapomeňte vypnout vestavěný formátovač, jinak se budou o každý soubor přetahovat dva.
+
+
+Co integrace umí
+================
+
+Kontrola, která běží pouze v průběžné integraci, nahlásí porušení až po pushi, kdy už dávno řešíte jiný úkol. Nejužitečnější je proto **formátování při uložení**: soubor se po uložení upraví přesně tak, jak by to udělal `dresscode fix`. Editory to zvládají dvěma způsoby. Některé pošlou obsah bufferu formátovači na standardní vstup a převezmou výsledek; k tomu slouží `fix --stdin`. Jiné po uložení spustí příkaz nad souborem na disku a jeho výstup umějí číst jako seznam nálezů; pro ně je tu formát `lines`, který vypisuje jeden řádek na nález ve tvaru známém z překladačů.
+
+Formátování při uložení provede i úpravy, které projekt povolil v klíči `fixRisky`, takže se neomezuje jen na vzhled.
+
+Podtržení porušení přímo v kódu, oprava jednoho nálezu z nabídky rychlých oprav i potlačení jedním klikem jsou v plánu, viz [níže |#V plánu: jazykový server].
+
+
+PhpStorm
+========
+
+PhpStorm obecný formátovač přes standardní vstup nenabízí, využijte proto **File Watcher** (Settings › Tools › File Watchers) s těmito hodnotami:
+
+1. typ souboru: PHP,
+2. program: `$ProjectFileDir$/vendor/bin/dresscode`,
+3. argumenty: `fix $FilePath$ -f lines --skip-excluded`,
+4. pracovní adresář: `$ProjectFileDir$`,
+5. pole Output filters: `$FILE_PATH$:$LINE$:$COLUMN$: $MESSAGE$`.
+
+Nálezy, které po opravě zůstanou, můžete ve výstupu watcheru přímo prokliknout; u čistého souboru watcher mlčí. Přepínač `--skip-excluded` pak zajistí, že watcher nesáhne na soubory vyřazené v `excludePaths`.
+
+Zároveň vypněte vestavěné přeformátování kódu v PHP (Settings › Tools › Actions on Save › Reformat code), jinak se oba formátovače srazí a soubor se při každém uložení upraví dvakrát.
+
+
+Visual Studio Code
+==================
+
+Pro formátování při uložení sáhněte po rozšíření **Run on Save** (`emeraldwalk.RunOnSave`) a nastavte mu příkaz pro PHP soubory:
+
+```json
+{
+	"emeraldwalk.runonsave": {
+		"commands": [
+			{
+				"match": "\\.php$",
+				"cmd": "${workspaceFolder}/vendor/bin/dresscode fix ${file} -f lines --skip-excluded"
+			}
+		]
+	}
+}
+```
+
+Nálezy z celého projektu dostanete do panelu Problems pomocí úlohy s problem matcherem v `.vscode/tasks.json`:
+
+```json
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "DressCode",
+			"type": "shell",
+			"command": "${workspaceFolder}/vendor/bin/dresscode check -f lines",
+			"problemMatcher": {
+				"owner": "dresscode",
+				"fileLocation": ["autoDetect", "${workspaceFolder}"],
+				"pattern": {
+					"regexp": "^(.+?):(\\d+)(?::(\\d+))?: (error|warning): (.*?)(?: \\[([^\\]]+)\\])?$",
+					"file": 1, "line": 2, "column": 3, "severity": 4, "message": 5, "code": 6
+				}
+			}
+		}
+	]
+}
+```
+
+Jakýkoliv jiný formátovač PHP (například Intelephense) pro formátování při uložení vypněte, případně mu ponechte jen to, co DressCode neřeší.
+
+Místo Run on Save můžete připojit i [formátovač přes standardní vstup |#Formátovač přes standardní vstup], a to skrz obecné rozšíření pro externí formátovače.
+
+
+Zed, Helix, Neovim a Emacs
+==========================
+
+Tyto editory posílají obsah bufferu formátovači na standardní vstup a převezmou si hotový výsledek. Formátovačem je `dresscode fix --stdin <cesta>`: opravený text vypíše na standardní výstup a na disk nezapíše vůbec nic. Cesta mu říká, jaké přepisy a vyloučení na kód uplatnit. Přesné chování rozebírá [poslední kapitola |#Formátovač přes standardní vstup].
+
+**Zed** (`settings.json`):
+
+```json
+{
+	"languages": {
+		"PHP": {
+			"formatter": {
+				"external": {
+					"command": "vendor/bin/dresscode",
+					"arguments": ["fix", "--stdin", "{buffer_path}", "--skip-excluded"]
+				}
+			}
+		}
+	}
+}
+```
+
+**Helix** (`languages.toml`):
+
+```toml
+[[language]]
+name = "php"
+auto-format = true
+formatter = { command = "vendor/bin/dresscode", args = ["fix", "--stdin", "%{buffer_name}", "--skip-excluded"] }
+```
+
+**Neovim** s pluginem conform.nvim:
+
+```lua
+require('conform').setup({
+	formatters = {
+		dresscode = {
+			command = 'vendor/bin/dresscode',
+			args = { 'fix', '--stdin', '$FILENAME', '--skip-excluded' },
+			stdin = true,
+		},
+	},
+	formatters_by_ft = { php = { 'dresscode' } },
+	format_on_save = {},
+})
+```
+
+**Emacs** s balíčkem apheleia:
+
+```
+(with-eval-after-load 'apheleia
+  (push '(dresscode . ("vendor/bin/dresscode" "fix" "--stdin" filepath "--skip-excluded")) apheleia-formatters)
+  (push '(php-mode . dresscode) apheleia-mode-alist))
+```
+
+
+Nálezy v editoru: formát lines
+==============================
+
+Přepínač `-f lines` vypíše na každý nález jeden řádek s cestou, řádkem, sloupcem, závažností, zprávou a v hranaté závorce cestou rozhodnutí. U neprovedené rizikové opravy přidá i riziko:
+
+/--pre .[terminal]
+src/Order.php:6:5: error: The import of `Gateway` is unused. [imports.unused]
+src/Order.php:19:20: warning: The `==` comparison must be written `===`. [expressions.comparison.loose; risk=typeUnknown]
+src/Order.php:20:11: error: The `@` operator must not be used. [mistakes.errorSuppression]
+\--
+
+Cesta je relativní k pracovnímu adresáři, mimo něj absolutní, a oddělovačem jsou vždy lomítka. Pokud nález sloupec nemá, údaj chybí; zalomení řádku ve zprávě nahradí mezera. U `fix` jde o nálezy, které po opravě v souboru zůstaly, a čísla řádků odpovídají opravené podobě. U čistého souboru nevypíše formát vůbec nic, a stejně tak u souboru, který se po opravě zbavil všech nálezů.
+
+
+Soubor, který nejde naparsovat
+==============================
+
+Soubor, který nelze naparsovat, nechá `fix` netknutý a ohlásí pouze syntaktickou chybu: lepší je neopravený soubor než poškozený.
+
+Totéž platí o každé opravě. DressCode zapíše výsledek jen tehdy, když jej dokáže znovu naparsovat a vytisknout zpět do shodného textu. Jde o tentýž [round trip |how-it-works#Syntaktický strom místo pole tokenů], na němž celý nástroj stojí: vytištěný strom dá původní soubor bajt po bajtu. V editoru je z něj pojistka, že formátování při uložení nemůže soubor rozbít.
+
+
+V plánu: jazykový server
+========================
+
+Chystáme jazykový server `dresscode lsp`, který vyjde přímo jako součást balíčku, a nad ním plugin **DressCode** pro PhpStorm i rozšíření **DressCode** pro VS Code. Server nabídne možnosti, které samotné spuštění příkazu po uložení zajistit neumí:
+
+- **podtržení porušení** přímo v kódu, se zprávou a cestou rozhodnutí v bublině nápovědy, a to rovnou během psaní nad ještě neuloženým obsahem;
+- **opravu jednoho porušení** z kontextové nabídky rychlých oprav, aniž by se musel měnit celý soubor;
+- **potlačení jedním klikem**, které na správný řádek doplní `dresscode:ignore` s příslušnou cestou rozhodnutí;
+- **běžící proces**, takže se při každém uložení neplatí start PHP, a s `typeAnalysis: phpstan` ani start PHPStanu.
+
+Server bude používat Language Server Protocol, takže totéž dostane i Neovim, Zed, Helix nebo Sublime Text. Do té doby poslouží formátovač přes standardní vstup a formát `lines` popsané výše.
+
+
+Formátovač přes standardní vstup
+================================
+
+Když píšete integraci pro další editor, potřebujete znát přesné chování formátovače. Příkaz `dresscode fix --stdin <cesta>` načte kód ze standardního vstupu, provede všechny povolené opravy a kompletní výsledek pošle na standardní výstup. Cesta DressCode řekne, která nastavení na kód dopadají (přepisy pro cesty i vyloučení); na disk nezapíše nic. Formátovač skončí s kódem 0 i ve chvíli, kdy v kódu zůstala porušení, která oprava vyřešit neumí, protože editor by jakýkoliv jiný exit kód vyhodnotil jako selhání a vrácený text by zahodil. Nálezy hlásí `check --stdin`, a proto `fix --stdin` přepínače výpisu (`--format`, `--diff`, `--max-warnings`, `--ask-risky`) rovnou odmítne.
+
+| Stav | Standardní výstup | Chybový výstup | Exit |
+|---|---|---|---|
+| kód bez změny | přesně původní bajty | nic | 0 |
+| opravený kód, ať v něm zůstalo cokoli | celý výsledný text | nic | 0 |
+| cesta, kterou vylučuje `excludePaths`, s `--skip-excluded` | přesně původní bajty | nic | 0 |
+| syntaktická chyba | původní text | jeden řádek chyby | 1 |
+| selhání pravidla | původní text | jeden řádek selhání | 2 |
+| chyba konfigurace nebo příkazové řádky | nic | chyba | 3 |
+
+Částečně opravený mezistav formátovač nevydá nikdy.
+
+{{maintitle: Formátování PHP při uložení v PhpStormu a VS Code}}

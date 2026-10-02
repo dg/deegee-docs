@@ -1,0 +1,172 @@
+Přechod na novější PHP
+**********************
+
+.[perex]
+Zvednete verzi PHP v `composer.json`, spustíte `dresscode fix` a v diffu uvidíte kód, jaký byste pro novou verzi napsali sami, rovnou zformátovaný podle vašeho standardu. Funguje to pro kód psaný pro PHP 8.0 a novější, až po PHP 8.6.
+
+
+Jak to vypadá
+=============
+
+Tyto čtyři řádky byly napsané pro PHP 8.0. Projekt nyní přechází na PHP 8.6 a jeho konfigurace ke standardu přidává sadu `modernizations`:
+
+```neon
+use:
+	- perCs
+	- modernizations
+targets:
+	php: '8.6'
+```
+
+```php .[before]
+$isExternal = strpos($url, '://') !== false;
+$author = $article === null ? null : $article->getAuthor();
+$slug = trim(strtolower(strip_tags($title)));
+$rating = max(0, min(5, $votes));
+```
+
+Po jediném `dresscode fix`:
+
+```php .[after]
+$isExternal = str_contains($url, '://');
+$author = $article?->getAuthor();
+$slug = $title |> strip_tags(?) |> strtolower(?) |> trim(?);
+$rating = clamp($votes, 0, 5);
+```
+
+Každý řádek představuje jednu novinku PHP: funkci `str_contains()` a operátor `?->` z PHP 8.0, pipe operátor `|>` z PHP 8.5 a z PHP 8.6 zástupný znak `?` v jeho krocích a funkci `clamp()`. Co přinesly ostatní verze, shrnuje [tabulka níže |#Verze PHP].
+
+
+Zapnutí v konfiguraci
+=====================
+
+Rozhodnutí pro přechod na novější PHP sdružuje [sada |configuration#Standardy a sady] `modernizations`. Žádný standard ji neobsahuje, protože přepis na novější PHP je součástí upgradu, nikoliv pravidlem pro každodenní kontrolu. Co novější PHP zavrhlo, opraví nebo ohlásí sada `deprecations`, která zároveň přepisuje zastaralé API knihoven podle [typů z PHPStanu |phpstan-types]. Obě přidejte ke svému standardu:
+
+```neon
+use:
+	- perCs
+	- modernizations
+	- deprecations
+```
+
+
+Verze PHP
+=========
+
+U každé verze tabulka uvádí pár příkladů z obou stran: na co DressCode kód přepíše a co ze zavržených prvků opraví nebo ohlásí. Verze PHP 8.4, 8.5 a 8.6 mají vlastní stránky s ukázkou, kompletním přehledem a postupem přechodu.
+
+| verze | DressCode přepíše na | zavrženo, DressCode opraví nebo ohlásí |
+|---|---|---|
+| PHP 8.0 | `str_contains()`, `match`, `?->`, vlastnosti deklarované v konstruktoru (promoted properties), `get_debug_type()`, `throw` ve výrazu | `libxml_disable_entity_loader()`, `zip_open()`, `pg_numrows()` |
+| PHP 8.1 | `$this->save(...)`, `array_is_list()`, `0o755`, `[...$a, ...$b]`, `new` ve výchozí hodnotě | `strftime()`, `FILTER_SANITIZE_STRING`, `null` předaný funkci PHP, která ho nepřijímá, `Serializable` bez `__serialize()` |
+| PHP 8.2 | `readonly` u celé třídy | `utf8_encode()`, `${name}` v řetězci, callable `'self::sort'`, dynamická vlastnost |
+| PHP 8.3 | `json_validate()`, `Foo::{$name}`, `#[\Override]` | `assert_options()`, `ASSERT_*`, `MT_RAND_PHP` |
+| [PHP 8.4 |upgrade-to-php-8-4] | `array_any()`, `array_find()` a jejich sourozence, `RoundingMode`, `#[\Deprecated]`, `new Foo()->bar()` | `int $x = null` bez `?`, výchozí `escape` u `fgetcsv()`, `E_STRICT`, `E_USER_ERROR` v `trigger_error()` |
+| [PHP 8.5 |upgrade-to-php-8-5] | pipe operátor, `array_first()`, `array_last()`, `clone()` s vlastnostmi | `curl_close()`, zpětné apostrofy, `(integer)`, středník za `case`, `MHASH_*`, `__sleep()` |
+| [PHP 8.6 |upgrade-to-php-8-6] | `clamp()`, částečnou aplikaci (partial application) `str_pad(?, 10, '-')`, `#[\Override]` u konstanty | hodnota vrácená z konstruktoru, `return` ve `finally`, jména `let` a `is`, `doubleval()` |
+
+
+Přepis a formátování v jednom
+=============================
+
+Rozhodnutí `upgrading.syntax.pipe`, které z vnořených volání sestaví pipe, neřeší odsazení, mezery ani umístění závorek. O to se postarají rozhodnutí vašeho standardu, a to v tomtéž běhu: DressCode spouští pravidla opakovaně, dokud se kód neustálí, takže nový kód dostane přesně tu podobu, jakou by mu standard předepsal při ručním psaní. A protože pracuje nad [bezztrátovým stromem |how-it-works#Syntaktický strom místo pole tokenů], řádky, na které žádné pravidlo nesáhlo, zůstanou bajt po bajtu stejné. V projektu, který DressCode už používá, tak diff obsahuje přechod na novou verzi PHP a nic jiného.
+
+Pro vás to znamená jeden nástroj, jednu konfiguraci a jediný krok v průběžné integraci. Tatáž konfigurace, která při každém commitu hlídá styl, převede kód na novou verzi PHP v den, kdy ji zvednete.
+
+
+Nové PHP dřív, než ho dohoní nástroje
+=====================================
+
+DressCode přepisuje kód i na novinky z PHP 8.6, na funkci `clamp()` a na částečnou aplikaci, a hlásí, co tato verze zavrhla. Syntaxi nové verze přitom rozumí, i když sám běží na starší: parser [PhpSyntax |phpsyntax:] čte zdrojový kód tokenizérem PHP, tokeny, které běžící interpret ještě nezná, si doplní sám a strukturu kódu skládá vlastní gramatikou. DressCode spuštěný na PHP 8.4 tak přečte soubor s pipe operátorem z PHP 8.5, který samotné PHP 8.4 odmítne jako syntaktickou chybu.
+
+Nástroje, jejichž pravidla pracují přímo s plochým polem tokenů, to mají těžší, a nejde o chybu jejich autorů. Každé z desítek pravidel si novou syntaxi musí ošetřit samo, a dokud to neudělá, může nový kód poškodit. PHP CS Fixer se proto na PHP 8.4 odmítal spustit až do července 2025, 227 dní po jeho vydání; pustit šel jen s proměnnou prostředí `PHP_CS_FIXER_IGNORE_ENV` a s varováním, že kód může změnit chybně. Z té doby pocházejí hlášení v jeho issue trackeru o tom, jak jednotlivé fixery přepsaly property hooks na kód, který nešel přeložit.
+
+Léta jsem při každé nové verzi PHP čekal, až ji nástroje na kontrolu stylu doženou, a novou syntaxi jsem do kódu nepsal, dokud ji nezvládaly. S DressCode je to přesně naopak: nástroj je na novou verzi připraven dřív než váš projekt.
+
+
+Verze z composer.json rozhoduje
+===============================
+
+Cílovou verzi PHP čte DressCode ze sekce `require.php` v `composer.json`: bere nejnižší verzi, kterou podmínka dovoluje, protože na ní kód musí fungovat. Verze PHP, na které DressCode zrovna běží, nehraje roli; jak verzi posune `config.platform.php` nebo klíč `targets`, popisuje stránka [Konfigurace |configuration#Verze PHP a balíčků]. Každé rozhodnutí zapisující novější syntaxi či funkci ví, od které verze se v jazyce objevila, a pod ní tiše čeká. Nemusíte tedy nic hlídat: dokud projekt povoluje PHP 8.3, `array_any()` se do kódu nedostane, a v den, kdy podmínku zvednete na `^8.4`, přepis se uplatní. Co v záloze čeká, ukáže `dresscode config`:
+
+/--pre .[terminal]
+upgrading:
+	functions:
+		arraySearchFunctions: required          # dresscode/modernizations, no effect: php
+		arrayFirstLast: required                # dresscode/modernizations, no effect: php
+\--
+
+
+Co všechno se přepíše
+=====================
+
+Kromě novinek jednotlivých verzí přepisuje sada `modernizations` kód i na tvary, které PHP znalo už před verzí 8.0:
+
+- anonymní funkci, která pouze vrací výraz, na arrow funkci `fn`,
+- ternární operátor testující `null` na `??` a ternární operátor opakující podmínku na `?:`,
+- konstrukce `array()` a `list()` na `[]`,
+- přiřazení opakující svůj cíl na `+=`, `??=` a podobně,
+- řetěz `isset() && isset()` na jediné volání `isset()` a několik volání `unset()` za sebou na jediné,
+- větve `if` a `else`, které jen vybírají jednu ze dvou hodnot, na ternární operátor,
+- konstantu `__CLASS__` a volání `get_class()` bez argumentu na `self::class`.
+
+Všechny tyto přepisy zapíná sada `modernizations`, stejně jako novinky z [tabulky výše |#Verze PHP], a každá položka má v sekci [`upgrading` |decisions/upgrading] vlastní klíč, který můžete v projektu nastavit i samostatně (`upgrading.syntax.match: required`). Některé z nich mohou změnit chování programu, a proto počkají na vaše svolení (viz [níže |#Rizikové opravy]).
+
+Sada `modernizations` navíc ohlásí metody `__sleep()` a `__wakeup()`, které PHP 8.5 označilo za překonané ve prospěch `__serialize()` a `__unserialize()`; přepsat je nelze, protože by se změnil formát uložených dat. S verzí PHP počítají i [sady |php-coding-standards#Sady] `cleanup` a `types`: první odstraní prvky, které novější PHP už nevyžaduje, například atribut `#[\ReturnTypeWillChange]` u metody s deklarovaným návratovým typem, druhá doplní návratový typ `never` z PHP 8.1.
+
+Atribut `#[\Override]` z PHP 8.3 žádná sada nenese, protože nenahrazuje starší zápis, nýbrž přidává záruku, pro kterou se projekt rozhoduje sám volbou `upgrading.classes.Override: required`. DressCode pak atribut doplní k metodě přepisující metodu rodiče, od PHP 8.5 i k vlastnosti a od PHP 8.6 ke konstantě a k prvku výčtu `case`. Implementaci abstraktní metody či metody rozhraní vynechá, tu si PHP pohlídá samo. Dědičnost třídy mu prozradí [typy z PHPStanu |phpstan-types].
+
+Sada `modernizations` také doplní `readonly` celé třídě `final`, jejíž všechny vlastnosti jsou `readonly` (PHP 8.2), namísto označování každé z nich zvlášť. Samotné `readonly` u vlastnosti, do které zapisuje pouze konstruktor (8.1), ani klíčové slovo `readonly` namísto anotace `@readonly` žádná sada nenese: stejně jako `#[\Override]` přidávají záruku a projekt je zapíná rozhodnutími [`mistakes.readonlyProperty` |decisions/mistakes#mistakes.readonlyProperty] a [`upgrading.phpdoc.readonly` |decisions/upgrading#upgrading.phpdoc.readonly].
+
+
+Co novější PHP zavrhlo
+======================
+
+Nová verze PHP prvky nejen přidává, ale také zavrhuje, a na jejich použití pak za běhu upozorňuje. Sada `deprecations` opraví to, co má přímou náhradu, a zbytek ohlásí. Řídí se přitom spodní mezí v `composer.json` stejně jako přepisy na novinky: konstantu `E_STRICT`, kterou zavrhlo PHP 8.4, ohlásí teprve ve chvíli, kdy projekt vyžaduje alespoň PHP 8.4. Přehled zavržených prvků jednotlivých verzí shrnuje [tabulka výše |#Verze PHP].
+
+Zastaralé prvky PHP eviduje DressCode jako data pro upgrade balíčku `php`, zapsaná shodně s [daty pro knihovny |replacement-maps]. Zapíná je požadavek `upgrading.php.deprecatedApi` a pod touto cestou se nálezy také hlásí, takže ji využijete v `--only`, v klíči `severity` i v komentáři `dresscode:ignore`. Funkce či konstanta bez přímé náhrady se ohlásí i s verzí, která ji zavrhla: <code>''Function `strftime()` is deprecated: since PHP 8.1.''</code>; každá z nich vyžaduje jiný zásah. Jak z dat vyjmout konkrétní položku, popisuje stránka [Mapy náhrad |replacement-maps].
+
+Zastaralou metodu třídy PHP přepíše DressCode pouze tam, kde zná přesný typ objektu (viz [Typy |phpstan-types]). Přepis `utf8_encode()` na `mb_convert_encoding()` představuje rizikovou opravu, protože cílová funkce vyžaduje rozšíření mbstring. Hodnoty argumentů zavržené v PHP, například `E_USER_ERROR` ve volání `trigger_error()`, hlásí samostatné rozhodnutí `upgrading.php.deprecatedArgument`.
+
+
+Rizikové opravy
+===============
+
+Některé přepisy mohou změnit, co kód dělá, a DressCode je proto sám od sebe neudělá. Typickým příkladem je převod ze `switch` na `match`: `switch` porovnává volně a `match` striktně, takže větev `case 1` dnes zachytí i řetězec `'1'`, zatímco rameno `1 =>` v `match` už ne. Taková riziková oprava se pouze ohlásí a provede se teprve po uvedení rozhodnutí v klíči `fixRisky`, případně pro jeden běh s přepínačem `--fix-risky`. Se zapnutými [typy |phpstan-types] ji DressCode provede sám tam, kde typy potvrdí porovnávání celých čísel nebo případů enumu, protože tam oba způsoby porovnání dávají totéž.
+
+```neon
+fixRisky:
+	- upgrading.syntax.match
+```
+
+Rizikové mohou být i další úpravy. Atribut `#[\Deprecated]` mění chování programu ze své podstaty, protože označená metoda začne za běhu hlásit své zastarání, a každá taková oprava proto čeká na povolení klíče `upgrading.phpdoc.deprecated` ve `fixRisky`. Riziko mohou nést i přepisy na `array_any()` a příbuzné funkce, protože předávají callbacku také klíč a volají jej pouze do zjištění výsledku. Stejně tak přepisy na částečnou aplikaci a na `clone()`, jejichž argumenty se vyhodnocují pouze jednou při vytvoření; pokud ze samotného kódu plyne, že na tom nezáleží, oprava proběhne rovnou. Doplnění `readonly` k vlastnosti bez privátní viditelnosti je rizikové, protože kód zapisující zvenčí nemusí být v souboru patrný, a náhrada `@readonly` za klíčové slovo `readonly` nese riziko vždy: anotace pouze instruuje analyzátor, zatímco PHP při zápisu povoleném anotací (například z hydrátoru nebo při klonování) vyhodí `Error`.
+
+Než rozhodnutí zapíšete do `fixRisky`, vyplatí se dodat nástroji chybějící podklady, tedy typy a jistotu o názvech funkcí: tam, kde by o bezpečnosti rozhodly, se oprava ohlásí pouze jako varování a shrnutí přesně uvede, co stačí zapnout.
+
+Rizikový bývá i běžný přepis na `str_contains()`, pokud kód leží ve jmenném prostoru. Nekvalifikované volání `strpos()` v prostoru `App` může za běhu představovat funkci `App\strpos()` a z jediného souboru to nelze s jistotou určit. Nastavíte-li v konfiguraci `nameResolution: certain`, tato nejistota odpadne a s ní i veškeré riziko (viz [Funkce a konstanty ve jmenných prostorech |php-functions-in-namespaces]).
+
+Jednu věc DressCode neudělá nikdy, ani s přepínačem `--fix-risky`: nenapíše kód, který nepůjde přeložit. Riziková oprava smí pozměnit chování programu, ale o přeložitelnosti kódu nesmí rozhodovat soubor, který nástroj v danou chvíli nevidí. Modifikátor `readonly` proto dostane jen privátní vlastnost nebo vlastnost finální třídy: dceřiná třída v jiném souboru by jinak mohla vlastnost znovu deklarovat, což v PHP znamená fatální chybu při kompilaci, nikoliv pouhou změnu chování.
+
+
+Jak na přechod v praxi
+======================
+
+DressCode se řídí verzí, kterou povoluje `composer.json`, takže ji stačí zvednout a pustit `fix`. Potřebuje k tomu konfiguraci `dresscode.neon`; pokud ji projekt zatím nemá, změří ji přímo z kódu příkaz `dresscode init`. Postupy pro jednotlivé verze najdete na stránkách uvedených v [tabulce výše |#Verze PHP].
+
+1. Začněte s čistým pracovním stromem v Gitu, ať diff ukáže jen změny provedené DressCode.
+2. V `composer.json` zvedněte dolní mez `require.php` na cílovou verzi, a pokud ho projekt definuje, upravte i `config.platform.php`.
+3. Máte-li v konfiguraci sady `modernizations` a `deprecations`, spusťte `dresscode fix`. Bez nich, nebo když chcete styl nechat být, použijte `dresscode fix --use modernizations --use deprecations --only modernizations --only deprecations`: přidá obě sady jen pro tento běh a nic jiného nekontroluje. Co se opravit nedalo nebo čeká na svolení, zůstane ve výpisu a shrnutí řekne, co o rizikových opravách rozhodne: typy, `nameResolution`, nebo vy.
+4. Dodejte, co shrnutí radí. Zbylé rizikové nálezy projděte a rozhodněte, která rozhodnutí uvedete v `fixRisky`, nebo je posuďte po jednom s přepínačem `--ask-risky`.
+5. Výsledek commitněte samostatně, bez jiných změn.
+
+Nemusíte přitom skákat rovnou na nejnovější verzi. Když projekt přechází po jedné verzi, udělejte pro každou samostatný commit; rozhodnutí se řídí tím, co zrovna povoluje `composer.json`.
+
+
+Kam dál
+=======
+
+- [Typy z PHPStanu |phpstan-types], aby DressCode doplnil `#[\Override]`, přepsal zastaralé API a poznal, že řetězec je jméno třídy.
+- [Sekce upgrading |decisions/upgrading] se všemi rozhodnutími pro přechod na novější PHP a detailní popis [celé sady `modernizations` |php-coding-standards#modernizations].
+
+{{maintitle: Automatický přechod PHP kódu z 8.0 na 8.6}}
+{{description: DressCode přepíše kód z PHP 8.0 na syntaxi a funkce novějších verzí až po PHP 8.6 a v témž běhu ho zformátuje. Pipe operátor, array_any(), match, clamp() a další.}}

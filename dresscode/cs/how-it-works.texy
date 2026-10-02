@@ -1,0 +1,210 @@
+Jak DressCode funguje
+*********************
+
+.[perex]
+Kontrola i automatická oprava stylu PHP kódu stojí v DressCode na jediné zásadní myšlence: nástroj nevidí zdrojový kód jako ploché pole tokenů, ale jako bezztrátový syntaktický strom, ve kterém nechybí ani jediná mezera. Z toho přirozeně plyne, proč opravy změní výhradně to, co mají, proč konfigurace popisuje reálný kód místo interních pravidel i proč se celý systém obejde bez umělých priorit. Na konci stránky najdete přehledný slovníček pojmů, se kterými se v dokumentaci setkáte.
+
+
+Syntaktický strom místo pole tokenů
+===================================
+
+Nástroje pro kontrolu stylu v PHP se dvacet let stavěly nad funkcí `token_get_all()`, tedy nad plochým seznamem tokenů: tady je `if`, tady závorka, tady proměnná, tady mezera. Jenže takový seznam vám neřekne, kde daný `if` končí, ani jestli znak `[` otevírá pole, nebo přístup k prvku. Každé pravidlo si strukturu kódu musí pracně domýšlet samo a značná část jeho kódu slouží jen jako obrana proti tomu, aby se nespletlo.
+
+DressCode proto soubor parsuje do **bezztrátového syntaktického stromu** (anglicky *lossless concrete syntax tree*). Každý uzel (node) přesně ví, co představuje: `IfNode` má svou podmínku a tělo, `TernaryNode` se skládá ze tří přesně definovaných částí. A v tomto stromu je zachyceno skutečně **všechno** z původního zdrojáku, včetně mezer, prázdných řádků a komentářů. Ty visí na jednotlivých tokenech jako takzvaná trivia. Když strom vytisknete, získáte původní soubor bajt po bajtu. Samotný strom je vyčleněn do samostatné knihovny [PhpSyntax |phpsyntax:] bez externích závislostí, takže po něm může sáhnout jakýkoliv jiný nástroj, který se stylem kódu vůbec nesouvisí.
+
+Z této architektury vychází základní vlastnost celého nástroje: **pravidlo změní jen to, na co skutečně sáhne, a zbytek souboru zůstane přesně tak, jak byl.** Žádné kompletní přetištění souboru podle vlastních představ, žádné ztracené komentáře: výsledný diff odpovídá do puntíku provedené opravě. A protože pravidlo operuje nad konkrétním uzlem, jsou i hlášení maximálně přesná: když nástroj upozorní, že u ternárního operátoru chybí mezera, myslí tím přesně tento ternární operátor, nikoliv neurčité "něco kolem otazníku na řádku 12".
+
+
+Jak vypadá pravidlo
+===================
+
+Pravidlo je kompaktní třída, která deklaruje, jaké uzly ji zajímají, a u každého z nich položí několik cílených otázek. Takhle vypadá tělo pravidla, které zkracuje zápis `$a ? $a : $b` na `$a ?: $b`:
+
+```php
+public function enter(Node|Token $node, RuleContext $context): void
+{
+	if (
+		$node instanceof TernaryNode
+		&& $node->then !== null
+		&& $node->condition->isRepeatableRead()
+		&& $node->condition->matches($node->then)
+		&& $node->question->currentLine === $node->colon->currentLine
+		&& !$node->question->hasCommentUpTo($node->colon)
+		&& $context->report($node, 'The ternary repeating its condition must be written `?:`.')
+	) {
+		$node->then = null;
+		$node->question->setTrailingTrivia([]);
+	}
+}
+```
+
+Jednotlivé podmínky se dají číst téměř jako běžné věty: jde o ternární operátor, má prostřední část, podmínku lze bezpečně vyhodnotit dvakrát, prostřední část je shodná s podmínkou, obojí leží na stejném řádku, není mezi nimi komentář a nikdo nález na tomto místě nepotlačil. Na otázky typu "lze tento výraz bezpečně přečíst podruhé?" odpovídá přímo syntaktický strom, takže si pravidlo nemusí nic odvozovat samo. Právě proto má většina vestavěných pravidel pod sto řádků a [vlastní pravidlo napíšete za jediné odpoledne |custom-rule].
+
+
+Rozhodnutí místo pravidel
+=========================
+
+DressCode obsahuje přes dvě stě pravidel, ale v konfiguraci ani ve výpisech na žádné z nich nenarazíte. Pravidlo je totiž pouhý implementační detail. To, co reálně píšete, čtete a potlačujete, je **rozhodnutí** (decision): klíč, který pojmenovává konkrétní věc v kódu, a hodnota, jež určuje, jak se má zapsat. Pravidlo z ukázky výše obsluhuje rozhodnutí `expressions.ternary.short` a každé jeho porušení se hlásí pod touto cestou.
+
+Jedno pravidlo přitom může zastřešovat celou řadu rozhodnutí: například pravidlo řídící umístění složených závorek jich má přes deset (od `braces.position.class` až po `braces.position.closure`) a každé z nich má vlastní hodnotu. Vy tak pracujete s jednotným slovníkem napříč konfigurací, výpisy, komentáři `dresscode:ignore`, přepínačem `--only`, klíčem `fixRisky` i nápovědou `dresscode explain`. Kde byste v jiných nástrojích hledali, které pravidlo a s jakým parametrem hlídá mezeru za `fn`, tady jednoduše napíšete `spacing.arrowFunction: 'fn($x) => $x'`.
+
+Rozhodnutí, které nikde neuvedete, nevyžaduje nic. Hodnota `keep` pak říká, že o dané věci nerozhodujete a kód má zůstat přesně tak, jak je. Pravidlo se spouští jen tam, kde některé z jeho rozhodnutí něco aktivně vyžaduje, nikdy ho tedy nezapínáte jménem třídy. Jak se rozhodnutí zapisují a skládají, popisuje stránka [Konfigurace |configuration]; kompletní seznam najdete na stránce [Pravidla |decisions/@home].
+
+
+Nejdřív ohlásit, teprve pak opravit
+===================================
+
+V ukázce pravidla výše voláme `report()` přímo uvnitř podmínky. Není to náhoda, ale striktní architektonický princip: **kód se smí upravit teprve ve chvíli, kdy pravidlo problém nahlásilo a jádro toto hlášení přijalo.** Jádro každou změnu stromu spáruje s odpovídajícím hlášením; pravidlo, které by cokoliv změnilo potichu bez ohlášení, poruší kontrakt a jádro vás na to okamžitě upozorní.
+
+Potlačení kontroly (suppression) díky tomu získává absolutní váhu. Když do kódu napíšete `// dresscode:ignore` nebo rozhodnutí pro danou cestu nastavíte na `keep`, nezmizí jen hláška z výpisu, ale oprava se skutečně vůbec neprovede. Nemusíte se přitom spoléhat na dobrou vůli autora pravidla: pravidlo, které by ignorovalo potlačení a kód přesto upravilo, neprojde ani svými vlastními testy.
+
+Na stejném principu fungují i **rizikové opravy** (risky fixes). Úprava, která by mohla změnit chování programu, se ohlásí s příznakem rizika, a dokud ji projekt výslovně nepovolí, hlášení neprojde a pravidlo nechá kód netknutý. Rizikovost je přitom vlastností konkrétního výskytu, ne pravidla: `mistakes.strictArgument` bezpečně doplní `$strict = true` do `in_array()` tam, kde typová analýza potvrdí hledání celého čísla v poli celých čísel, a jinde jen nahlásí, že kód mohl spoléhat na volné porovnání. Totéž pravidlo tak v témže průchodu bezpečný výskyt rovnou opraví a rizikový vypíše s vysvětlením, co by o bezpečnosti rozhodlo. Jak rizikové opravy povolit a jak se hlásí, popisuje stránka [Konfigurace |configuration#risky-fixes].
+
+
+Žádný vlastní styl
+==================
+
+DressCode vám nevnucuje žádný svůj vlastní styl. Styl přinášejí **presety**, pojmenované konfigurační soubory se stejnou strukturou, jakou má vaše vlastní konfigurace. **Standard** je preset, který určuje celkový vzhled kódu (`perCs`, `psr12`, `nette`, `symfony`, `laravel`). **Sada** je preset jednoho záměru, o vzhledu nerozhoduje, a proto ji můžete zkombinovat s jakýmkoliv standardem (`cleanup`, `modernizations` a další). Projekt si vybere jeden standard, za něj do klíče `use` přidá požadované sady a případné individuální odchylky dopíše klíč po klíči:
+
+```neon
+use:
+	- perCs
+	- cleanup
+	- modernizations
+
+blankLines:
+	aroundMethods: 1
+```
+
+Kde se standard odchyluje od specifikace, nemá to schované jako výjimku v kódu pravidla: odchylka je jiná hodnota rozhodnutí, kterou můžete použít i ve vlastním presetu. Standard `nette` tak k PER Coding Style přidává tabulátory, typické rozvržení knihoven Nette, hygienu kódu i zvyklosti Nette, a to všechno jako hodnoty rozhodnutí, které si přečtete [v jeho souboru |php-coding-standards#nette].
+
+Presety se skládají jako vrstvy přesně v tom pořadí, v jakém je klíč `use` uvádí: potomek dědí od rodiče a upravuje jen to, co sám výslovně zmíní. Vaše konfigurace tvoří vrstvu nad nimi a lokální přepis pro určitou část projektu představuje další vrstvu nad konfigurací. Co který standard a sada dělá, ukazuje stránka [Konfigurace |configuration#Standardy a sady], skládání vrstev rozebírá její část [Vrstvy |configuration#Vrstvy].
+
+
+PER Coding Style a PSR-12 proti PHP CS Fixeru a PHP_CodeSnifferu
+================================================================
+
+Napsat do dokumentace plnou podporu standardu je snadné. Skutečným testem je ale kontrola výsledku jiným nástrojem: kód Laravelu a Symfony 3.4 nejprve upravil `dresscode fix` s presetem `perCs`, poté výsledek zkontroloval PHP CS Fixer se svou oficiální sadou pro PER Coding Style a následně proběhl celý test v opačném směru.
+
+| | Laravel, 1 696 souborů | Symfony 3.4, 4 097 souborů |
+|---|---|---|
+| PHP CS Fixer po DressCode ještě změní | 9 míst v 7 souborech | 29 míst v 16 souborech |
+| DressCode po PHP CS Fixeru ještě najde | 1 201 míst | 7 497 míst |
+
+Oněch několik málo míst, která PHP CS Fixer ještě upravil, představuje buď vědomá rozhodnutí DressCode, nebo specifické návyky PHP CS Fixeru. DressCode nechává operátor přiřazení `=` na konci řádku a operátor následovaný komentářem na původním místě, zatímco PHP CS Fixer obojí přesouvá. U přiřazení se přitom PHP CS Fixer opírá o doslovné znění oddílu 6.4, kde DressCode volí jinak. Zbytek rozdílů plyne ze specifik PHP CS Fixeru: zalamuje řádky uvnitř výrazů v závorkách a přeodsazuje komentáře nad blokem `} elseif`.
+
+Co naopak DressCode najde po PHP CS Fixeru navíc, jsou striktní požadavky specifikace PER Coding Style: signatury, volání, podmínky, řetězy volání i pole rozložená do více řádků musí mít na každém řádku pouze jednu položku, heredoc musí držet odsazení okolního kódu a víceřádkové seznamy musí končit čárkou. PHP CS Fixer navíc implementuje starší PER Coding Style 3.0, zatímco DressCode verzi 3.1.
+
+Stejný test proběhl i pro PSR-12 proti PHP_CodeSnifferu: po spuštění `dresscode fix --use psr12` našel PHP_CodeSniffer v celém Laravelu pouhých 83 odchylek (nepočítaje řádky přesahující 120 znaků, u nichž PSR-12 vyžaduje pouze varování; DressCode je v presetu `psr12` hlásí také jen varováním přes [`file.longLines: warning` |decisions/file#file.longLines]). Naopak DressCode po spuštění opravného nástroje `phpcbf` odhalil ještě 772 problematických míst, mimo jiné chybějící viditelnost konstant, kterou PSR-12 přímo vyžaduje a kterou `phpcbf` sice nahlásí, ale sám doplnit nedokáže.
+
+Presety `perCs` a `psr12` jsou napsané striktně podle textu oficiálních specifikací, oddíl po oddílu, a nepřidávají nic navíc. Kompletní výpis obou najdete na stránce [Standardy a sady |php-coding-standards]. Kde specifikace ponechává prostor pro interpretaci, rozhoduje její text, nikoliv chování jiného nástroje.
+
+Měřeno v říjnu 2026 proti PHP CS Fixeru 3.95 se sadou `@PER-CS3x0` a PHP_CodeSnifferu 4.0 se standardem `PSR12`.
+
+
+Bez priorit: pravidla běží do ustálení
+======================================
+
+Když dvě pravidla sahají na stejné místo v kódu, záleží na jejich pořadí. PHP CS Fixer to řeší ručně udržovanými prioritami: většina jeho fixerů nese číslo od −100 do 100 a v komentáři odstavec prózy vysvětlující, po kterém jiném fixeru musí běžet. Kdo si píše vlastní fixer, ten prioritu víceméně hádá.
+
+DressCode žádné priority nepotřebuje. Všechna pravidla spouští ve třech fázích (nejprve strukturální změny, poté formátování a nakonec úklid bílých znaků). Pokud některé pravidlo strom pozměnilo, projde se strom znovu, a tak dále, dokud se kód zcela neustálí. Od pravidla to vyžaduje dvě zásadní vlastnosti: musí být **idempotentní** (nad svým vlastním výstupem už nesmí nic měnit) a nesmí záviset na pořadí průchodu. Obojí se dá spolehlivě otestovat, na rozdíl od odhadování číselných priorit. A pokud by se dvě pravidla přetahovala o stejné místo, jádro to spolehlivě pozná podle toho, že se strom vrátil do stavu, v němž už jednou byl, a vypíše, o která pravidla šlo.
+
+Z toho plyne důležitý důsledek: **to, co běh nahlásí, závisí na aktivních rozhodnutích v konfiguraci.** Pravidlo, které tvar kódu opraví dříve, vezme hlášení pravidlu, které by na něj narazilo později.
+
+
+Bílé znaky mají jednoho vlastníka
+=================================
+
+Mezery, konce řádků a prázdné řádky bývají v nástrojích na kontrolu stylu věčným zdrojem konfliktů: jedno pravidlo chce mezeru za čárkou, druhé zarovnává sloupce, třetí zalamuje dlouhý řádek. V DressCode proto **žádné pravidlo nesahá na bílé znaky přímo**. Místo toho pouze vznese nárok (v API `Claim`): mezi tímto a tamtím tokenem má být jedna mezera, zalomení řádku nebo dva prázdné řádky. Jádro nástroje všechny nároky posbírá, centrálně vyhodnotí, mezeru upraví a nález nahlásí pod rozhodnutím, jehož nárok zvítězil.
+
+V praxi to znamená:
+
+- Hlášení o mezeře nese vždy cestu jednoho konkrétního rozhodnutí, i když se daného místa dotýkalo více pravidel. Právě tuto cestu pak můžete v konfiguraci upravit nebo potlačit.
+- Dvě rozhodnutí, která by si nárokovala tutéž mezeru, představují chybu. Může k tomu dojít jen u pravidel z pluginu nebo u vlastních pravidel projektu; vestavěná pravidla jsou navržena tak, aby se nikdy nekřížila.
+- Odsazení řádků má jediného absolutního vlastníka: rozhodnutí `indentation.unit`. To odsazení odvozuje přímo ze syntaktického stromu, nikoliv z toho, jak byl odsazený řádek nad ním. Jeden špatně odsazený řádek proto nestrhne lavinu nálezů na všech následujících řádcích.
+
+Podrobnosti o tom, jak psát vlastní pravidla tohoto typu, najdete na stránce [Pravidla pro bílé znaky |whitespace-rules].
+
+
+Verze PHP je vlastnost projektu
+===============================
+
+Rozhodnutí, které zapisuje novější syntaxi PHP (například osmičkový zápis `0o755` z PHP 8.1), se nesmí aplikovat v projektu, který na této verzi ještě neběží. DressCode proto cílovou verzi neodvozuje z interpretu, na kterém sám zrovna běží, ale z projektu: z nejnižší verze, kterou povoluje `require.php` v `composer.json`, případně z klíče `targets` v konfiguraci. Stejný soubor tak dostane naprosto shodný verdikt na jakémkoliv stroji. Rozhodnutí vyžadující novější syntaxi pod svou verzí tiše čeká, takže to nemusíte vy ani preset nijak hlídat. Odkud přesně se verze bere, včetně `config.platform.php` a projektu bez spodní meze, popisuje stránka [Konfigurace |configuration#Verze PHP a balíčků].
+
+Funguje to i v opačném směru: jakmile cílovou verzi zvednete, sada `modernizations` automaticky přepíše kód na novinky dané verze, od `str_contains()` z PHP 8.0 až po funkci `clamp()` z PHP 8.6. Celý postup rozebírá stránka [Přechod na novější PHP |upgrading-php].
+
+
+Typy zná PHPStan
+================
+
+Syntaktický strom sice zná do detailu každý bajt souboru, ale netuší, jakého typu je proměnná, co třída dědí ani co o metodě říká její deklarace. Na tyto otázky se DressCode ptá PHPStanu, pokud ho v projektu máte a konfigurace obsahuje klíč `typeAnalysis: phpstan`. PHPStan sám o sobě nic nepřepisuje ani nehlásí, pouze odpovídá na dotazy. Jeho odpovědi se přiřadí k příslušným uzlům stromu a pravidla se na ně dotazují stejně přirozeně jako na strom samotný. Díky tomu lze bezpečně aplikovat rozhodnutí, která by bez typů nebyla spolehlivá: přepis zastaralého API knihoven, doplnění atributu `#[\Override]` u přepsaných metod nebo převod názvů tříd v řetězcích na bezpečný zápis `::class`. Podrobnosti najdete na stránce [Typy z PHPStanu |phpstan-types].
+
+
+Jmenné prostory zná projekt
+===========================
+
+Volání nekvalifikovaného `strlen()` uvnitř jmenného prostoru `App` představuje podle pravidel PHP funkci `App\strlen()`, pokud za běhu existuje, a teprve v opačném případě globální funkci `strlen()`. Z jediného izolovaného souboru to nelze bezpečně poznat, takže jakákoliv úprava předpokládající globální funkci by byla pouhým odhadem. DressCode proto nechává rozhodnutí na projektu: klíč `namespaces` vyjmenuje funkce a konstanty, které váš kód ve jmenných prostorech skutečně deklaruje, a klíč `nameResolution: certain` potvrdí, že nic dalšího tam nevzniká. Tuto informaci obdrží analýza jmen, z níž čerpají všechna pravidla (včetně vašich vlastních), a opravy, které byly rizikové jen kvůli této teoretické nejistotě, přestanou být rizikové. Podrobný rozbor i s historickým kontextem najdete na stránce [Funkce a konstanty ve jmenných prostorech |php-functions-in-namespaces].
+
+
+Co si z toho odnést
+===================
+
+- V konfiguraci píšete rozhodnutí, nikoliv pravidla: zadáváte cestu, kterou vidíte ve výpisech, a hodnotu určující styl.
+- Na pořadí klíčů v konfiguračním souboru nezáleží.
+- Když některé rozhodnutí nastavíte na `keep`, může se ozvat jiné rozhodnutí, které se k danému místu dříve nedostalo. Jde o stejné místo v kódu, jen jej nyní hlásí jiné rozhodnutí.
+- Potlačení na řádku i výjimka pro celou cestu zastaví nejen zobrazení hlášky, ale i samotnou opravu. Baseline opravám nebrání, pouze skryje to, co zatím opravit nelze.
+- Úprava, která by mohla změnit chování programu, se pouze ohlásí, dokud dané rozhodnutí neuvedete v seznamu `fixRisky`. Shrnutí na konci výpisu přesně vysvětlí, co opravě brání a jak postupovat.
+- S nastavením `nameResolution: certain` přestanou být rizikové opravy, které stály na odhadu, jestli je funkce globální; s `typeAnalysis: phpstan` pak ty, které vyžadovaly znalost datových typů.
+- Se sadou `modernizations` stačí zvednout verzi PHP v `composer.json` a kód se sám zmodernizuje; na nic, co cílové PHP neumí, DressCode nesáhne.
+
+
+Slovníček
+=========
+
+Přehled pojmů, které se v dokumentaci pravidelně opakují. Anglické názvy uvádíme proto, že se s nimi setkáte v názvech tříd, v konfiguraci i v hláškách nástroje.
+
+
+Pojmy konfigurace
+-----------------
+
+| pojem | anglicky | co to je |
+|---|---|---|
+| rozhodnutí | decision | klíč konfigurace s cestou (`spacing.call`), oborem hodnot a popisem; pojmenovává věc v kódu a hodnota určuje její zápis; pod touto cestou se nálezy hlásí a potlačují a povoluje se pod ní riziková oprava |
+| sekce | section | první část cesty rozhodnutí, např. `spacing`; pluginy mají sekci pojmenovanou po sobě, projektová pravidla používají sekci `project` |
+| požadavek | requirement | rozhodnutí, které v kódu něco aktivně vynucuje, pokud nemá hodnotu `keep` |
+| parametr | parameter | rozhodnutí, které pouze upřesňuje chování požadavku a samo o sobě nic nezapíná; má výchozí hodnotu a nepřijímá `keep` |
+| `keep` | keep | univerzální hodnota "zde se nic nevynucuje"; přijímá ji každý požadavek a zapsaná u celé sekce vypne vše pod ní |
+| porušení | violation | jeden konkrétní nález: soubor, řádek, sloupec, zpráva a cesta k rozhodnutí |
+| preset | preset | pojmenovaný soubor se stejnou strukturou jako konfigurace; projekt na něj odkazuje v klíči `use` |
+| standard | standard | preset určující celkový vizuální styl kódu, z něhož projekt vychází: `perCs`, `psr12`, `nette`, `symfony`, `laravel` |
+| sada | set | preset zaměřený na jeden konkrétní cíl, který neřeší vzhled a kombinuje se se standardem: `cleanup`, `modernizations`, `types`, `deprecations`, `correctness`, `compilerOptimizations` |
+| typy | types | informace o výrazech, třídách a metodách získané z PHPStanu; DressCode je využívá při zapnutí `typeAnalysis: phpstan` |
+| profil | profile | souhrn nastavení určujících zpracování souboru: presety, rozhodnutí, cílové verze PHP i knihoven, jmenné prostory, povolené rizikové opravy a závažnost porušení; má ho projekt i přepis |
+| přepis | override | specifický profil platný pouze pro část projektu odpovídající zadaným cestám |
+| plugin | plugin | třída implementující rozhraní `Plugin`, kterou balíček deklaruje v `composer.json` nebo projekt uvede v `use`; přináší pravidla, presety, analýzy, vyloučené cesty a filtr souborů, o stylu nerozhoduje |
+| riziková oprava | risky fix | oprava, která může změnit chování programu; provede se jen u rozhodnutí povolených v `fixRisky` nebo při spuštění s `--fix-risky`, jinak se pouze ohlásí: jako varování tam, kde by ji rozhodly typy nebo `nameResolution`, jinde jako chyba |
+| potlačení | suppression | vypnutí kontroly rozhodnutí na konkrétním řádku, v bloku nebo v celém souboru pomocí komentáře `dresscode:ignore` |
+| baseline | baseline | soubor evidující stávající porušení, které zatím nelze opravit; díky němu můžete zapnout přísnější rozhodnutí a řešit jen nová porušení |
+
+
+Pojmy jádra a pravidel
+----------------------
+
+Tyto pojmy potkáte hlavně na stránkách o psaní vlastních pravidel.
+
+| pojem | anglicky | co to je |
+|---|---|---|
+| pravidlo | rule | třída obsluhující jedno či více rozhodnutí: vyhledává jejich porušení a zpravidla nabízí i automatickou opravu |
+| jádro | engine | vnitřní část nástroje, která spouští pravidla, řeší vzájemné nároky na bílé znaky a sestavuje výstup |
+| průchod | pass | jedno kompletní projití syntaktického stromu všemi pravidly dané fáze |
+| fáze | stage | pořadí průchodů: `Structure` (změny kódu), `Formatting` (mezery a zalomení) a `Finishing` (začištění) |
+| token | token | nejmenší syntaktická jednotka kódu: klíčové slovo, závorka, název, operátor |
+| uzel | node | prvek syntaktického stromu reprezentující celou jazykovou konstrukci: `IfNode`, `ClassNode`, `ArrayNode` |
+| slot | slot | pojmenované místo v uzlu nesoucí token nebo vnořený uzel; například `IfNode` má sloty `condition` a `body` |
+| trivia | trivia | bílé znaky a komentáře; netvoří samostatné uzly, ale visí přímo na souvisejících tokenech |
+| mezera mezi tokeny | gap | prostor mezi dvěma sousedními tokeny, který může obsahovat mezery, konce řádků i komentáře |
+| nárok | claim | co pravidlo pro bílé znaky v dané mezeře žádá; jádro to centrálně vyhodnotí |
+| fixtura | fixture | dvojice souborů s kódem před opravou a po ní, na kterých se pravidlo automaticky testuje |
+| bezztrátový strom | lossless CST | syntaktický strom zachovávající veškeré formátování i komentáře, takže po vytištění vrátí původní soubor bajt po bajtu |
+
+{{maintitle: Jak DressCode funguje: syntaktický strom místo tokenů}}

@@ -1,0 +1,117 @@
+DressCode
+*********
+
+.[perex]
+DressCode je dress code pro váš PHP kód. Hlídá čistotu stylu, většinu nálezů rovnou sám opraví a v jediném běhu dokáže kód zmodernizovat na novější PHP (od verze 8.0 až po 8.6) i na nová API vašich knihoven. Staví na bezztrátovém syntaktickém stromu, takže upraví výhradně to, na co skutečně sáhne, a zbytek souboru zůstane bajt po bajtu netknutý. Sám žádný styl nenosí; obleče kód přesně podle zvoleného standardu: [PER Coding Style 3.1 |https://www.php-fig.org/per/coding-style/], PSR-12, Nette Coding Standard nebo Symfony. A pokud chcete mít cokoliv po svém, jednoduše to popíšete klíč po klíči tak, jak kód reálně vypadá, třeba i pro každou část projektu jinak.
+
+Léta jsem používal PHP CS Fixer i PHP_CodeSniffer a bral je jako samozřejmost. Jenže pak přišel den, kdy jsem potřeboval napsat jedno jediné vlastní pravidlo. Až tehdy jsem naplno pocítil, jak je to pracné, když nástroj vnímá kód jen jako ploché pole tokenů a veškerou strukturu si musí domýšlet. DressCode vznikl proto, aby se dalo nové pravidlo napsat za jediné odpoledne a aby se dalo věřit tomu, co pak v kódu opraví.
+
+
+Konfigurace, která popisuje kód
+-------------------------------
+
+Nástroje pro kontrolu stylu kódu mívají stovky pravidel a DressCode není výjimkou: jen těch vestavěných nabízí přes dvě stě. V konfiguraci je ale vůbec nevyjmenováváte. Místo toho jednoduše popisujete, jak váš kód vypadá: klíč pojmenuje konkrétní prvek v kódu a hodnota určí, jak se má zapsat.
+
+```neon
+use:
+	- perCs
+	- modernizations
+
+braces:
+	position:
+		class: nextLine
+spacing:
+	concatenation: '$a.$b'
+qualification:
+	function:
+		global: bare
+		optimized: imported
+```
+
+Dá se to číst přímo nahlas: složená závorka třídy patří na další řádek, spojovací tečka je bez mezer, běžné globální funkce se píší bez lomítka a ty, které PHP dokáže optimalizovat, se naimportují. Co vyjadřují poslední dva řádky, přitom v PHP CS Fixeru žádným jediným nastavením neřeknete, musíte to poskládat ze souhry dvou různých pravidel:
+
+```php
+'native_function_invocation' => [
+	'include' => ['@compiler_optimized'],
+	'scope' => 'namespaced',
+	'strict' => true,
+],
+'global_namespace_import' => ['import_functions' => true],
+```
+
+První pravidlo přidá lomítko před funkce, které kompilátor optimalizuje, a ostatním ho vezme; druhé pak každé lomítko převede na import. Nad týmž souborem dospějí obě konfigurace ke stejnému výsledku, jenže v PHP CS Fixeru k tomu vede úvaha místo jedné přímé věty. PHP_CodeSniffer se Slevomatem sice zvládne přidat lomítko k optimalizovaným funkcím nebo naimportovat úplně všechny globální funkce, ale importovat výhradně ty optimalizované zkrátka neumí.
+
+Nemusíte přitom vypisovat stovky klíčů. Konfigurace stojí na pouhých dvou otázkách: **Jak má kód vypadat?** To vyřeší standard, který vyberete podle jména. **A co od kódu chcete navíc kromě vzhledu?** K tomu slouží [sady |configuration#Standardy a sady], třeba `modernizations` nebo `cleanup`. Sada vyjadřuje záměr, ne výčet klíčů: jakmile se DressCode naučí novou modernizaci, sada ji nabídne, aniž byste v konfiguraci změnili jediné písmeno. Klíč po klíči pak dopíšete jen to, v čem se váš kód od standardu liší.
+
+Celou cestu ke klíči (například `braces.position.class`) uvidíte přímo u každého nálezu v terminálu. Hned tedy víte, co přesně nastavit, potlačit, nebo si nechat do detailu osvětlit příkazem `dresscode explain braces.position.class`. Přehled všech sekcí a jejich klíčů najdete na stránce [Pravidla |decisions/@home].
+
+
+Víc než vzhled kódu
+-------------------
+
+Nálezy se neomezují na mezery a závorky. Takhle vypadá kontrola dvou souborů podle rozhodnutí ze sekcí `classes`, `mistakes` a `upgrading` s využitím [typů z PHPStanu |phpstan-types]:
+
+/--pre .[terminal]
+src/Settings.php
+  risky  7:37  The parameter `$name` of `offsetGet()` must be named `$key`, as in `ArrayObject::offsetGet()`.  classes.overridingMethod.parameterName
+               Risky because a call naming the argument `name:` stops working.
+
+src/Users.php
+  error  12:16  The `in_array()` call must pass `$strict = true`.                    mistakes.strictArgument
+  risky  17:16  The `in_array()` call must pass `$strict = true`.                    mistakes.strictArgument
+                Risky because a strict search no longer finds a value of another type.
+  error  22:18  Method `Acme\Mail\Mailer::sendMessage()` is deprecated: use send().  upgrading.declarations.deprecatedMember
+\--
+
+Třída `Settings` přepisuje metodu `offsetGet()` rodičovské třídy `ArrayObject`, ale její parametr pojmenovala `$name`. Samotné PHP to sice povolí, jenže volání `$settings->offsetGet(key: 'theme')`, které u každého `ArrayObject` bez problémů funguje, náhle zhavaruje s chybou `Unknown named parameter $key`. Přejmenování parametru by zase rozbilo volání, která už používají `name:`. Jde tedy o rizikovou opravu (risky fix), která může změnit chování programu, a nález proto přesně říká, co hrozí.
+
+Obě volání `in_array()` dostala stejnou zprávu, ale oprava se k nim zachová odlišně. Na řádku 12 typová analýza potvrdila, že se hledá `int` v poli `list<int>`, takže `fix` doplní `true` sám. Na řádku 17 je hledaná hodnota typu `mixed` a oprava počká, dokud ji [výslovně nepovolíte |configuration#risky-fixes]. Metodu `sendMessage()`, kterou knihovna označila `@deprecated use send()`, přepíše `fix` rovnou na `send()`.
+
+
+Nejen styl, ale i aktualizace kódu
+----------------------------------
+
+Nástroj, který kódu skutečně rozumí, se nemusí omezovat jen na mezery a závorky. Jakmile v `composer.json` zvednete minimální verzi PHP, sada `modernizations` automaticky přepíše kód na to, co nové PHP přineslo, a DressCode výsledek v tomtéž kroku zformátuje podle vašeho zvoleného standardu:
+
+```php .[before]
+return trim(strtolower(strip_tags($title)));
+```
+
+```php .[after]
+return $title |> strip_tags(...) |> strtolower(...) |> trim(...);
+```
+
+
+Pokrytí PER Coding Style a PSR-12
+---------------------------------
+
+Tvrdit, že nástroj zvládá standard, je snadné. Proto jsem raději nechal výsledky posoudit přímo konkurenčními nástroji. Kód frameworku Laravel, zformátovaný presetem `perCs`, jsem předhodil PHP CS Fixeru s jeho oficiální sadou pro PER Coding Style a ten v celých 1 696 souborech našel k úpravě pouhých 9 míst. Naopak DressCode po PHP CS Fixeru odhalil ještě 1 201 míst, kde PER Coding Style vyžaduje něco jiného (například striktně jednu položku na řádek nebo koncovou čárku za víceřádkovým seznamem). Při testu PSR-12 našel DressCode po spuštění `phpcbf` dalších 772 míst, včetně chybějící viditelnosti u konstant, kterou `phpcbf` sice nahlásí, ale sám doplnit nedokáže. Podrobná čísla pro Symfony i rozbor zbývajících rozdílů najdete na stránce [Jak DressCode funguje |how-it-works#PER Coding Style a PSR-12 proti PHP CS Fixeru a PHP_CodeSnifferu].
+
+
+Rychlost proti PHP CS Fixeru a PHP_CodeSnifferu
+-----------------------------------------------
+
+DressCode je navržený tak, aby mohl běžet po každé úpravě souboru. V takové chvíli rozhoduje odezva na jediném souboru: DressCode potřebuje zhruba třetinu až polovinu času oproti PHP CS Fixeru (u menšího souboru 118 ms oproti 323 ms). Znatelně rychlejší je ale i při běhu nad celým projektem při srovnatelném objemu práce. Při nastavení odpovídajícím sadě PER Coding Style z PHP CS Fixeru mu nad repozitáři Laravelu, WordPressu, Symfony a Nette stačí 64 až 90 % času v jednom procesu a pouhých 46 až 64 % času při paralelním zpracování. Samotné Symfony s jeho vlastní konfigurací pro PHP CS Fixer (převedenou pomocí `migrate config`) zkontroluje DressCode za 56 % původního času (14,2 s oproti 25,3 s), a to přesto, že PHP CS Fixer v daném nastavení spouští i více než stovku specifických pravidel pro phpDoc a PHPUnit, která DressCode neřeší.
+
+Preset `perCs` toho navíc dělá mnohem víc než zmíněná sada: automaticky zalamuje dlouhé signatury, složité podmínky, řetězená volání i pole na samostatné řádky a hlídá správnou velikost písmen v identifikátorech. V přímém srovnání plných presetů tak běží nad Laravelem na 72 % času PHP CS Fixeru a nad rozsáhlým kódem WordPressu na 118 %, protože tam mají rozhodnutí navíc nejvíce práce.
+
+Oproti PHP_CodeSnifferu vynikne náskok především při samotné opravě: `dresscode fix` spotřebuje na standardu PSR-12 jen 36 až 54 % času, který potřebuje `phpcbf`. Pouhou kontrolu bez oprav sice `phpcs` zvládá rychleji, je to však tím, že `dresscode check` si veškeré opravy propočítává v paměti už během kontroly. A modernizace kódu na novější PHP zabere jen nepatrný zlomek času oproti Rectoru: u Symfony 3.4 jde o 1,6 s proti 128,5 s. Rychlejší zůstává i při zapojení [typové analýzy z PHPStanu |phpstan-types]: nad Laravelem proběhne za 4,4 s proti 10,5 s při nahřáté cache PHPStanu (a 9,0 s proti 195 s se studenou cache).
+
+Měřeno v říjnu 2026 na PHP 8.5 proti PHP CS Fixeru 3.95, PHP_CodeSnifferu 4.0 a Rectoru 2.6 (medián ze tří běhů).
+
+
+Kudy dál
+--------
+- [Začínáme s DressCode |getting-started] instalace, první kontrola a náhled opravy bez změny jediného souboru.
+- [Formátování kódu krok za krokem |php-code-style] jak zavést coding standard do existujícího projektu s malým prvním commitem.
+- [Přechod na DressCode krok za krokem |migration] praktický návod, pokud dnes používáte PHP CS Fixer, PHP_CodeSniffer, Nette Coding Standard nebo Laravel Pint.
+- [Přechod na novější PHP |upgrading-php] od verze 8.0 až po 8.6.
+- [Jak DressCode funguje |how-it-works] syntaktický strom místo tokenů, rozhodnutí místo pravidel a přehledný slovníček pojmů.
+- [Konfigurace |configuration] a [Pravidla |decisions/@home] standardy, sady a všechny klíče s hodnotami a ukázkami.
+- [Integrace |integrations] kontrola stylu v CI, v Git hooku, v editoru i u AI agentů.
+- [Funkce a konstanty ve jmenných prostorech |php-functions-in-namespaces] proč je volání `strlen()` ve jmenném prostoru dvojznačné a jak tuto nejistotu DressCode řeší, a [rychlejší volání funkcí |php-compiler-optimizations], co PHP umí zkrátit a co mu v tom brání.
+- [Jak napsat vlastní pravidlo |custom-rule] snadný postup, pokud vám v katalogu chybí specifická kontrola.
+- [PhpSyntax |phpsyntax:] bezztrátový syntaktický strom, na kterém DressCode staví, jako samostatná knihovna.
+
+{{maintitle: DressCode: kontrola, oprava a aktualizace PHP kódu}}
+{{description: DressCode kontroluje a opravuje styl PHP kódu a v tomtéž běhu ho přepíše na novější PHP i na nové verze knihoven. PER Coding Style, PSR-12, Nette i Symfony.}}

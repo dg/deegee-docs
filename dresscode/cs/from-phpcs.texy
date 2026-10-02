@@ -1,0 +1,134 @@
+Z PHP_CodeSnifferu a Slevomatu na DressCode
+*******************************************
+
+.[perex]
+Místo `phpcs` a `phpcbf` spouštíte `dresscode check` a `fix`, komentáře `phpcs:ignore` fungují v kódu dál a `phpcs.xml` i se sniffy Slevomatu převede `dresscode migrate config`. Konfigurace pak neurčuje, který sniff co hlídá, ale jak má kód vypadat: prázdné řádky podle PSR-12, na které PHP_CodeSniffer potřebuje devět sniffů, tu obstará šest hodnot jedné sekce.
+
+
+DressCode jako alternativa k PHP_CodeSnifferu
+=============================================
+
+Standard `PSR12` se v DressCode jmenuje `psr12` a kontrolu i opravu obstará jeden nástroj: `fix` udělá totéž co `check` a změny rovnou zapíše. Tentýž běh navíc umí kód převést i na novější PHP a na nové verze Nette, Symfony nebo Laravelu.
+
+Na kódu Laravelu si oba nástroje zkontrolovaly práci navzájem. Když ho `phpcbf` opravil podle `PSR12`, našel v něm DressCode ještě 772 míst, mezi nimi konstanty bez viditelnosti, kterou PSR-12 vyžaduje a kterou `phpcbf` sice ohlásí, ale sám doplnit nedokáže. Opačným směrem našel PHP_CodeSniffer po `dresscode fix --use psr12` v celém Laravelu 83 nálezů. Podrobnosti měřené v říjnu 2026 s PHP_CodeSnifferem 4.0 najdete ve [srovnání |how-it-works#PER Coding Style a PSR-12 proti PHP CS Fixeru a PHP_CodeSnifferu].
+
+PHP_CodeSniffer zato běží i na PHP 7.2, takže pro projekt, který na PHP 7 musí zůstat, zůstává tou pravou volbou. Samotný DressCode vyžaduje PHP 8.4 a kontroluje kód psaný pro PHP 8.0 a novější.
+
+
+Než začnete
+===========
+
+Začněte [společným postupem |migration], tato stránka doplňuje jen specifika PHP_CodeSnifferu. Dobrá zpráva hned na začátek: `phpcs.xml` je běžné XML, takže ho `migrate config` přečte i po odinstalování PHP_CodeSnifferu a Slevomatu.
+
+
+Převod konfigurace
+==================
+
+```shell
+dresscode migrate config
+```
+
+Sady `PSR1`, `PSR2` a `PSR12` se překládají na standard `psr12`. Jednotlivé sniffy (pravidla PHP_CodeSnifferu) se převádějí na rozhodnutí, a to včetně svých vlastností z `<properties>`, pokud mají protějšek: ze sniffu `Generic.Files.LineLength` se stane [`file.longLines` |decisions/file#file.longLines] a jeho vlastnost `absoluteLineLimit` určí hodnotu `file.lineLength`; `SlevomatCodingStandard.Namespaces.UnusedUses` odpovídá rozhodnutí [`imports.unused` |decisions/imports], které jméno v dokumentačním komentáři počítá za použité vždy, jako s vlastností `searchAnnotations`; `Squiz.WhiteSpace.OperatorSpacing` se přeloží na `spacing.binaryOperator`. Délka řádku je v DressCode jedna pro všechno, takže ji `migrate config` převezme i z dalších sniffů nesoucích limit délky, a když se hodnoty liší, zachová tu nejmenší a upozorní na to. Které rozhodnutí odpovídá kterému sniffu, přehledně ukazují tabulky [sniffů PHP_CodeSnifferu |phpcs-sniffs] a [sniffů Slevomatu |slevomat-sniffs].
+
+Vyloučení sniffu uvnitř sady (`<exclude name="…"/>`) i jeho umlčení pomocí `<severity>0</severity>` přenese `migrate config` jako hodnotu `keep` u odpovídajícího rozhodnutí. Když ale stejné rozhodnutí pokrývá i jiný sniff, nechá ho `migrate config` netknuté a zapíše o tom poznámku. Totéž platí při vyloučení jedné konkrétní zprávy sniffu (`Generic.PHP.ForbiddenFunctions.Found`), protože na jedinou zprávu se rozhodnutí zúžit nedá. Sniffy bez protějšku vypíše blok na konci vygenerovaného souboru; typicky jde o pravidla pro dokumentační komentáře ze skupiny `Squiz.Commenting` a o sniffy, které hlídají totéž co jiný sniff, jen jinými slovy.
+
+Cesty převede `migrate config` sám: značku `<file>` zapíše do `paths`, `<exclude-pattern>` do `excludePaths` a `<exclude-pattern>` uvnitř `<rule>` promění v [přepis |configuration#Jiné hodnoty pro část projektu], který rozhodnutím daného sniffu přiřadí pro uvedené cesty hodnotu `keep`; zápis vzorů popisuje [Konfigurace |configuration#Cesty]. Co v `phpcs.xml` netvoří pravidlo ani cestu, převedete ručně:
+
+- Značka `<arg name="extensions">` patří do klíče `fileExtensions`.
+- Značka `<config name="php_version">` není potřeba, cílovou verzi PHP si DressCode sám vyčte z `composer.json`.
+- Značka `<arg name="tab-width">` se zapisuje do rozhodnutí `indentation.tabWidth`; samotné odsazení řeší standard nebo rozhodnutí `indentation.unit`.
+
+Sniffy Slevomatu, které DressCode pokrývá, se překládají podle jména stejně jako všechny ostatní. Pomocné třídy Slevomatu ani nastavení `installed_paths` tady nepotřebujete.
+
+
+Sekce místo sniffů
+==================
+
+PHP_CodeSniffer skládá jednu oblast stylu ze sniffů od různých autorů, z nichž každý používá vlastní názvosloví. Na prázdné řádky podle PSR-12, tedy jeden mezi metodami, žádný za otevírací závorkou třídy i bloku a jeden před `return`, potřebuje devět samostatných sniffů:
+
+```xml
+<rule ref="PSR2.Namespaces.NamespaceDeclaration"/>
+<rule ref="PSR2.Namespaces.UseDeclaration"/>
+<rule ref="SlevomatCodingStandard.Classes.EmptyLinesAroundClassBraces">
+	<properties>
+		<property name="linesCountAfterOpeningBrace" value="0"/>
+		<property name="linesCountBeforeClosingBrace" value="0"/>
+	</properties>
+</rule>
+<rule ref="SlevomatCodingStandard.Classes.ClassMemberSpacing">
+	<properties>
+		<property name="linesCountBetweenMembers" value="1"/>
+	</properties>
+</rule>
+<rule ref="SlevomatCodingStandard.Classes.MethodSpacing">
+	<properties>
+		<property name="minLinesCount" value="1"/>
+		<property name="maxLinesCount" value="1"/>
+	</properties>
+</rule>
+<rule ref="Squiz.WhiteSpace.FunctionOpeningBraceSpace"/>
+<rule ref="PSR2.Methods.FunctionClosingBrace"/>
+<rule ref="Squiz.WhiteSpace.ControlStructureSpacing"/>
+<rule ref="SlevomatCodingStandard.ControlStructures.JumpStatementsSpacing">
+	<properties>
+		<property name="jumpStatements" type="array">
+			<element value="return"/>
+		</property>
+		<property name="linesCountBefore" value="1"/>
+		<property name="linesCountBeforeFirst" value="0"/>
+		<property name="linesCountAfter" value="0"/>
+		<property name="linesCountAfterLast" value="0"/>
+	</properties>
+</rule>
+```
+
+V DressCode naproti tomu stačí jediná sekce [`blankLines` |decisions/blankLines] se šesti hodnotami, jejichž klíče přímo říkají, kam prázdné řádky patří:
+
+```neon
+blankLines:
+	afterNamespace: 1
+	afterImports: 1
+	aroundMethods: 1
+	bodyStart: 0
+	bodyEnd: 0
+	beforeStatement:
+		return: 1
+```
+
+Obě konfigurace udělají s týmž souborem totéž. Rozdíl je v tom, co musíte vědět při jejich psaní a čtení: u sniffů to, který z nich hlídá které místo a jak se jmenuje jeho vlastnost, kdežto v DressCode jen to, kolik prázdných řádků kde chcete. Celou sekci včetně rozsahů typu `1-2` pro "jeden nebo dva" rozebírá její vlastní stránka.
+
+
+Příkazy
+=======
+
+| PHP_CodeSniffer | DressCode |
+|---|---|
+| `phpcs src` | `dresscode check src` |
+| `phpcbf src` | `dresscode fix src` |
+| `phpcs --standard=PSR12 src` | `dresscode check --use psr12 src` |
+| `phpcs --sniffs=SlevomatCodingStandard.Namespaces.UnusedUses src` | `dresscode check --only imports.unused src` |
+| `phpcs --exclude=SlevomatCodingStandard.Namespaces.UnusedUses src` | `dresscode check --set imports.unused=keep src` |
+| `phpcs -e` | `dresscode catalogue` nebo `dresscode config` |
+| `phpcs --report=checkstyle` | `dresscode check -f checkstyle` |
+| `phpcs --report=json` | `dresscode check -f json` |
+| `phpcs --parallel=8` | `dresscode check --jobs 8` |
+| `phpcs --cache` | cache je zapnutá sama; `--no-cache` ji obejde |
+| `phpcs -p` | průběh se na terminálu ukazuje sám |
+
+PHP_CodeSniffer vyjadřuje exit kódem to, zda jsou nalezená porušení opravitelná, a `phpcbf` používá vlastní stupnici. DressCode nabízí jednotnou škálu pro všechny příkazy (viz [Exit kódy |cli#Exit kódy]); kolik nálezů po opravě zůstane, prozradí shrnutí příkazu `check` i formát `json`. Skripty vyhodnocující exit kód tak potřebují drobnou úpravu.
+
+
+Co je jinak
+===========
+
+- **Jeden nástroj na kontrolu i opravu.** `phpcs` a `phpcbf` byly dva příkazy, které se občas neshodly, protože oprava mohla odhalit další porušení. V DressCode je `fix` totéž co `check` plus zápis, a co `fix` neopraví, ohlásí stejně jako `check`.
+- **Zpráva vysvětlí, co může oprava změnit.** Očekávanou i nalezenou hodnotu uvádějí zprávy obou nástrojů, hlavní rozdíl leží jinde. Slevomat nabízí sniff `StrictCall` a u dvou volání `in_array()` bez parametru `$strict` napíše dvakrát totéž: `Strict parameter missing in in_array() call.` DressCode s využitím [typů z PHPStanu |phpstan-types] pozná, že první volání vyhledává `int` v `list<int>`, a hodnotu `true` doplní sám. U druhého volání je hledaná hodnota typu `mixed`, a proto opravu pouze nahlásí s vysvětlením `Risky because a strict search no longer finds a value of another type.` V témže výpisu se navíc objeví věci, pro které žádný standard dodávaný s PHP_CodeSnifferem sniff vůbec nemá: přepsaná metoda s parametrem pojmenovaným jinak než u předka, kvůli čemuž volání s pojmenovaným argumentem selže, nebo volání metody označené knihovnou jako zastaralá, a to včetně doporučené náhrady. Jak takový výpis vypadá, ukazuje [úvodní stránka |@home#Víc než vzhled kódu].
+- **Můžete vyzkoušet i rozhodnutí, které standard neobsahuje.** Přepínač `--sniffs` v PHP_CodeSnifferu vybírá pouze ze sniffů zvoleného standardu. Příkazem `dresscode check --set cesta=hodnota --only cesta --diff` nastavíte hodnotu rozhodnutí pro jediný běh a prohlédnete si jen jeho změny (viz [Konfigurace |configuration#Jedno rozhodnutí na jeden běh: --set a --only]).
+- **Komentáře `phpcs:ignore`, `phpcs:disable`, `phpcs:enable`, `phpcs:ignoreFile` i `@phpcsSuppress` fungují dál**, a to i se jmény sniffů, které DressCode přeloží na rozhodnutí. Jediný rozdíl je v tom, že `phpcs:ignore` na samostatném řádku kryje celý následující příkaz, nikoliv pouze jeden řádek (viz [společný postup |migration#1. Kód nechte, jak je]). Přepis na `dresscode:*` je jeden příkaz a je dobrovolný.
+- **Baseline je přímo vestavěná.** V PHP_CodeSnifferu se o ní léta diskutuje a řeší ji doplňky třetích stran. V DressCode ji vygeneruje příkaz `dresscode baseline`, a protože obsahuje pouze nálezy, které `fix` nedokáže vyřešit sám, opravám nijak nepřekáží (viz [Baseline |suppressions-and-baseline#baseline]).
+- **Vlastní sniff** se nepřenáší, ale přepisuje; při zápisu nad stromem z něj obvykle zbude zlomek původní délky. Návod je na [samostatné stránce |porting-rules].
+
+Co je jinak u všech nástrojů, třeba že pravidla nemají priority, shrnuje [společný postup |migration#Co bude jinak].
+
+{{maintitle: Alternativa k PHP_CodeSnifferu: přechod na DressCode}}
+{{description: Alternativa k PHP_CodeSnifferu a Slevomatu: phpcs.xml převede jeden příkaz, komentáře phpcs:ignore fungují dál a místo sniffů jsou sekce.}}

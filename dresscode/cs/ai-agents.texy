@@ -1,0 +1,90 @@
+AI agenti: Claude Code a Codex
+******************************
+
+.[perex]
+AI agent píše PHP kód rychle a po svém. DressCode po každé jeho úpravě srovná soubor podle standardu projektu a jako dobrý krejčí mu hned řekne, co přešil: ukáže diff přepisu, odstraněné importy i zbývající nálezy s radou, co s nimi dělat.
+
+
+Instalace
+=========
+
+V Claude Code k tomu stačí dva příkazy:
+
+```shell
+/plugin marketplace add nette/agent-plugins
+/plugin install php-fixer@nette
+```
+
+Od té chvíle plugin `php-fixer` po každé úpravě PHP souboru pustí DressCode s konfigurací projektu, tedy s nejbližším `dresscode.neon`. **Kde konfigurace chybí, formátuje podle standardu Nette**, ať je projekt psaný v jakémkoliv stylu; připravte si ji proto předem příkazem [`dresscode init` |generate-configuration], který ji naměří z vašeho kódu.
+
+Do Codexu přidáte tentýž plugin příkazem `codex plugin add php-fixer@nette`; jeho hooky jednou schválíte v `/hooks`. Kde DressCode není v projektu ani globálně, nainstaluje ho skill `install-php-fixer`.
+
+Hook hlídá zápisy nástrojů `Edit` a `Write` v Claude Code i `apply_patch` v Codexu. Soubor zapsaný příkazem v shellu (`Bash`) nevidí; na takový soubor dojde až při další úpravě nebo při spuštění `dresscode fix`.
+
+
+Co agent dostane
+================
+
+Když se agent nedozví, co se mu v upravovaném souboru změnilo pod rukama, začne známá smyčka: agent zapíše `use`, hook ho jako nepoužitý smaže, agent dopíše kód, který import potřeboval, a diví se, odkud se vzala chyba. Nebo sáhne na další místo podle původního textu v paměti a úprava selže, protože soubor už vypadá jinak. Hook proto používá výstupní formát `agent`, který modelu v jasných větách vysvětlí, co se stalo:
+
+/--pre .[terminal]
+DressCode changed `src/Cart.php`; the changes below are already in the file:
+
+- removed the import of `Acme\Shop\Payment\Gateway`: nothing used it; if you meant to use it, add the import in the same edit as the use.
+
+```diff
+@@ -12,7 +10,7 @@
+
+ 	public function add(string $name, int $price): void
+ 	{
+-		$this->items[] = ["name" => $name, "price" => $price];
++		$this->items[] = ['name' => $name, 'price' => $price];
+ 	}
+
+
+```
+
+Left in `src/Cart.php`, at the lines of the file as it is now:
+- line 19: the `@` operator must not be used (`mistakes.errorSuppression`). Fix it; where the current code is intended and you know why, keep it with a comment on its line, `// @ <why>`, giving the real reason for `<why>`; otherwise tell the user.
+\--
+
+- **U čistého souboru hook nevypisuje nic**, takže nezahlcuje kontext.
+- **Přepis ukáže jako diff** stavu, který už v souboru je, a další úprava tak míří na správný text. Pokud by byl diff delší, než se do zprávy vejde, dostane agent místo něj jen pokyn soubor znovu přečíst.
+- **Odstraněný import výslovně jmenuje** i s radou přidat jej ve stejné úpravě jako jeho použití.
+- **U každého nálezu říká, co s ním dělat**, a u rizikové opravy vysvětlí, proč ji neprovedl a že změna musí zachovat zamýšlené chování.
+- **Výjimku nabídne jen v podobě schválené projektem.** Kde projekt povoluje výjimky potvrzené komentářem (klíč [`suppressionComments` |suppressions-and-baseline]), dostane agent přímo vzor tohoto komentáře. Direktiva `dresscode:ignore` se agentovi nenabízí nikdy.
+- **Varování ke konfiguraci formát vynechává**, protože s nimi agent stejně nic nesvede.
+
+
+Styl souboru
+============
+
+Hook předává do DressCode i podobu souboru před úpravou (`--before`). Každé rozhodnutí, které soubor porušoval už před zásahem, bere nástroj jako styl souboru, ne jako chybu agenta. Nechá ho proto být a agentovi doporučí držet se tam zavedeného stylu:
+
+/--pre .[terminal]
+Before the edit `src/Legacy.php` did not follow `indentation.unit`, `literals.quotes`, so DressCode leaves them as the file writes them; write the code there in the style of the rest of the file.
+\--
+
+Když pak agent upraví jedinou metodu v souboru, který standard ještě neplní, zbytek souboru se nepřeformátuje. Do malého commitu se nedostane nic, co agent sám nenapsal, a soubor odsazený mezerami zůstane odsazený mezerami.
+
+Co úprava rozbila, to se naopak opraví kdekoliv: import, kterému vzala poslední využití, i řádky, jež nově obalila blokem. Nový soubor patří celý agentovi, takže ten se zformátuje kompletně. Zbytek projektu pak čeká na `dresscode fix`, který pustíte cíleně a commitnete samostatně.
+
+
+Bez hooku
+=========
+
+Agent nebo nástroj, který zvládne spustit příkaz po zápisu souboru, může totéž provést sám:
+
+```shell
+dresscode fix src/Cart.php -f agent --skip-excluded --before /tmp/Cart.before.php --lines 12-14
+```
+
+Díky `--skip-excluded` příkaz nesáhne na soubor vyloučený v klíči `excludePaths`, například na testovací fixturu, do které agent zapisoval. Bez přepínače `--before` se opraví celý soubor; `--lines` zužuje pouze výstup.
+
+
+Méně rizikových oprav
+=====================
+
+Rizikové opravy hook sám neprovádí, pouze je hlásí. Aby jich zbývalo co nejméně, doplňte do `dresscode.neon` klíč [`nameResolution: certain` |php-functions-in-namespaces#name-resolution]: opravy opřené o to, že je funkce globální, pak přestanou být rizikové a hook je provede sám. Totéž zařídí [typy |phpstan-types#enable] u oprav, které vyžadují znalost datového typu hodnoty.
+
+{{maintitle: Styl PHP kódu pro AI agenty: Claude Code a Codex}}

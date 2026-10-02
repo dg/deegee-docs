@@ -1,0 +1,48 @@
+Git hooky
+*********
+
+.[perex]
+Pre-commit hook o šesti řádcích zkontroluje styl PHP kódu přesně v té podobě, v jaké jde do commitu, a dokud je vše v pořádku, mlčí. Hooky, které opravují kód AI agenta po každé úpravě souboru, popisuje stránka [AI agenti |ai-agents].
+
+
+Hook pre-commit
+===============
+
+Do commitu nejde soubor z disku, ale jeho podoba v indexu, tedy to, co jste přidali pomocí `git add`. Po `git add -p`, kde vybíráte jen část změn, se obojí liší. Hook proto čte obsah přímo z indexu a předává ho přes přepínač `--stdin`. Formát `lines` pak vypíše jeden řádek na nález, a když je kód čistý, nevypíše vůbec nic:
+
+```shell
+#!/bin/sh
+status=0
+for file in $(git diff --cached --name-only --diff-filter=ACM -- '*.php'); do
+	git show ":$file" | dresscode check --stdin "$file" -f lines --skip-excluded || status=1
+done
+exit $status
+```
+
+Uložte ho jako `.git/hooks/pre-commit` a udělejte jej spustitelným: `chmod +x .git/hooks/pre-commit`. Pokud máte DressCode nainstalovaný v projektu, napište ve skriptu místo `dresscode` cestu `vendor/bin/dresscode`.
+
+Když je vše v pořádku, hook nic nevypíše a commit normálně projde. V opačném případě vypíše každé porušení na samostatný řádek s cestou, číslem řádku, hláškou i cestou rozhodnutí a commit zastaví:
+
+/--pre .[terminal]
+src/Cart.php:5:5: error: The import of `Gateway` is unused. [imports.unused]
+src/Cart.php:15:21: error: A plain string must be written with single quotes. [literals.quotes]
+\--
+
+Díky přepínači `--skip-excluded` hook vynechá soubory, které konfigurace vylučuje v `excludePaths` nebo které leží mimo její `paths`. Bez něj by se zkontrolovaly také: DressCode totiž kód ze standardního vstupu i soubor zadaný jménem kontroluje i tehdy, když je konfigurace vylučuje.
+
+Pokud chcete hook, který kód rovnou opravuje, můžete pustit `fix` nad pracovním stromem a opravené soubory přidat do indexu. Je to pohodlné, ale commit pak obsahuje změny, které vývojář neviděl. Mně je bližší první varianta: hook jen hlásí a opravu si pustím vědomě.
+
+S nástrojem `pre-commit` vám postačí jediný záznam v konfiguraci. Nástroj předává DressCode jména souborů, takže i tady přidejte přepínač `--skip-excluded`:
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: dresscode
+        name: DressCode
+        entry: dresscode check -f lines --skip-excluded
+        language: system
+        types: [php]
+```
+
+{{maintitle: Styl PHP kódu v Git hooku pre-commit}}

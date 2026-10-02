@@ -1,0 +1,234 @@
+Rychlejší volání funkcí v PHP
+*****************************
+
+.[perex]
+Než PHP kód spustí, přeloží ho do instrukcí pro svůj virtuální stroj (Zend Engine). U desítek vestavěných funkcí a konstant si přitom kompilátor umí výrazně zkrátit cestu: nahradí volání jedinou instrukcí, spočítá výsledek dopředu při kompilaci nebo funkci zavolá bez režie s alokací rámce volání. Podívejme se, co přesně PHP pod kapotou provádí, co těmto optimalizacím nejčastěji brání a jak DressCode kód zformátuje, aby virtuální stroj tyto zkratky mohl využít.
+
+
+Co PHP s kódem dělá, než ho spustí
+==================================
+
+PHP nikdy nespouští surový zdrojový kód přímo tak, jak leží v editoru. Nejprve ho přeloží do posloupnosti nízkoúrovňových instrukcí zvaných opkódy (opcodes) a ty teprve vykonává virtuální stroj Zend Engine. Se zapnutou OPcache (což je v produkci standard) se zkompilované opkódy uloží do sdílené paměti, aby se soubory nemusely překládat při každém HTTP požadavku znovu. Ještě před uložením je navíc optimalizuje vestavěný modul OPcache Optimizer.
+
+Běžné volání funkce dá virtuálnímu stroji překvapivě dost práce. Například `$len = foo($s);` se zkompiluje přibližně takto:
+
+```
+INIT_FCALL "foo"     připrav volání
+SEND_VAR $s          předej argument
+DO_ICALL             zavolej funkci
+```
+
+Virtuální stroj musí na zásobníku alokovat nový rámec volání (call frame), zkopírovat do něj argumenty a předat řízení funkci v C, která je musí zkontrolovat a přečíst. U těžké funkce, která sahá do databáze, je to zanedbatelná režie. U elementární funkce typu `strlen()`, která délku jen vyčte přímo z paměťové hlavičky řetězce, je však režie rámce volání mnohonásobně dražší než samotná operace.
+
+Proto má PHP pro celou řadu standardních funkcí kompilátorové zkratky. Téměř všechny ale narážejí na tutéž podmínku: kompilátor musí už při překladu s naprostou jistotou vědět, kterou funkci voláte.
+
+
+Když PHP ví, co voláte
+======================
+
+Kompilátor PHP pozná zhruba třicet základních funkcí a jejich volání umí nahradit přímo vyhrazeným opkódem. Napište `\strlen($s)` a z celého volání zbude jediná instrukce:
+
+```
+T1 = STRLEN $s
+```
+
+Žádná alokace rámce na zásobníku, žádné předávání argumentů. Podobné přímé zkratky mají i další funkce:
+
+- typové kontroly `is_array()`, `is_string()`, `is_int()`, `is_null()` a další funkce `is_*()` se promění v kontrolu typu jedním opkódem,
+- přetypovací funkce `intval()`, `strval()`, `boolval()` a `floatval()` se kompilují přímo na nativní přetypování,
+- funkce `count()`, `gettype()`, `get_class()`, `array_key_exists()`, `defined()` a `func_get_args()` se přeloží na vyhrazené nativní opkódy,
+- volání `in_array()` s polem řetězců nebo čísel zapsaným přímo v kódu jako literál se zkompiluje do vyhledávání v předem sestavené hash tabulce, takže na velikosti pole prakticky nezáleží,
+- volání `sprintf()` se od PHP 8.4 při kompilaci promění v prosté spojování řetězců, pokud formátovací řetězec obsahuje pouze specifikátory `%s` a `%d` v počtu odpovídajícím předaným argumentům,
+- volání `strlen('hello')` nebo `chr(65)` s konstantním literálem kompilátor vyhodnotí rovnou při překladu a zapíše už jen hotový výsledek.
+
+Proč nestačí napsat prosté `strlen($s)` bez zpětného lomítka? Kvůli [jmenným prostorům |php-functions-in-namespaces]. V souboru s deklarací `namespace App;` by nekvalifikované volání `strlen()` za běhu teoreticky patřilo funkci `App\strlen()`, kdyby ji někdo deklaroval. Kompilátor to při překladu nemůže vědět, a musí proto vytvořit neoptimalizované obecné volání, jehož cíl se dohledává až za běhu:
+
+```
+INIT_NS_FCALL_BY_NAME "App\strlen"
+SEND_VAR_EX $s
+V1 = DO_FCALL_BY_NAME
+```
+
+Kompilátor nasadí přímé zkratky přes opkódy jen tam, kde je název jednoznačný: když ho napíšete s úvodním lomítkem jako `\strlen()`, když ho explicitně importujete přes `use function strlen;`, nebo když soubor deklaraci jmenného prostoru vůbec nemá.
+
+Jak velký rozdíl to v praxi je? Tady je benchmark dvaceti milionů iterací v těsné smyčce na PHP 8.5 (se zapnutou OPcache a vypnutým JIT):
+
+| volání ve jmenném prostoru | čas |
+|---|---|
+| `strlen($s)` | 384 ms |
+| `\strlen($s)` | 165 ms |
+| `is_array($s)` | 473 ms |
+| `\is_array($s)` | 151 ms |
+
+Se zkratkou běží volání dvakrát až třikrát rychleji. V absolutních číslech jde zhruba o deset až patnáct nanosekund na jedno volání: při ojedinělém webovém požadavku to nepoznáte, ale ve smyčkách zpracovávajících stovky tisíc položek je zrychlení znát.
+
+
+Co spočítá OPcache předem
+=========================
+
+OPcache Optimizer jde ještě o krok dál. Když jsou všechny argumenty známé konstanty už při překladu, vyhodnotí funkci rovnou při kompilaci a do opkódů zapíše jen hotový výsledek. Funkce jako:
+
+```php
+function separator(): string
+{
+	return \str_repeat('-', 3);
+}
+```
+
+se zkompiluje rovnou do prostého `RETURN "---"`. Skládání konstant funguje i přes proměnné: z kódu `$sep = ', '; return \implode($sep, ['a', 'b']);` zůstane ve zkompilovaném kódu jen hotový řetězec `"a, b"`. PHP 8.4 dokáže dopředu spočítat přes 170 deterministických funkcí, které pro stejné argumenty vracejí vždy stejný výsledek, včetně `str_repeat()`, `implode()`, `strtoupper()`, `substr()`, `trim()` nebo `version_compare()`.
+
+Zvláštní péči věnuje OPcache funkcím, které ověřují stav prostředí: `function_exists('mb_strlen')`, `extension_loaded('intl')`, `is_callable('strlen')`, `defined('PHP_EOL')` a `constant('PHP_INT_SIZE')`. Když je odpověď staticky známá, nahradí volání přímo hodnotou `true` nebo literálem dané konstanty. U `function_exists()` to ale udělá jen tehdy, když funkce existuje: chybějící funkce se totiž může deklarovat později, třeba po načtení dalšího souboru, takže záporné kontroly musí PHP vyhodnocovat až za běhu.
+
+I tady platí naprosto stejná podmínka: kompilátor musí mít jistotu, kterou funkci voláte.
+
+
+Volání bez rámce
+================
+
+PHP 8.4 přineslo další velkou optimalizaci, tentokrát pro devatenáct často používaných standardních funkcí: `str_contains()`, `str_starts_with()`, `strpos()`, `strstr()`, `substr()`, `str_replace()`, `strtr()`, `trim()`, `implode()`, `in_array()`, `preg_match()`, `preg_replace()`, `min()`, `max()`, `class_exists()`, `property_exists()`, `dirname()`, `dechex()` a `is_numeric()`. Každá z nich má interní optimalizovanou variantu, která přebírá parametry přímo, bez rámce volání. V terminologii PHP se jim říká bezrámcové funkce (frameless functions).
+
+Tato optimalizace je výjimečná tím, že funguje i s nekvalifikovanými voláními uvnitř jmenných prostorů. Kompilátor totiž vygeneruje obě cesty a rozhodne se mezi nimi při prvním spuštění:
+
+```
+JMP_FRAMELESS "app\str_contains"               když App\str_contains() neexistuje, skoč dolů
+INIT_NS_FCALL_BY_NAME "App\str_contains"       obecné volání
+...
+V1 = FRAMELESS_ICALL_2(str_contains) $s "x"    volání bez rámce
+```
+
+Informaci o tom, jestli `App\str_contains()` existuje, si virtuální stroj po prvním průchodu pamatuje, takže každé další volání stojí už jen jediný skok. Explicitní import zde proto rychlostně nepřináší prakticky žádnou výhodu.
+
+
+Co zkratky vypne
+================
+
+Žádná z těchto zkratek nefunguje, když volání předává pojmenované argumenty nebo rozbaluje pole přes `...$args`. U takových volání musí kompilátor sáhnout k plnému, dynamickému volání funkce.
+
+Pojmenované argumenty se píšou hlavně kvůli čitelnosti: zápis `in_array($role, $roles, strict: true)` vysvětlí význam hodnoty `true` na první pohled. Jenže PHP tím donutíte k obecnému volání, které parametry dohledává podle jména za běhu:
+
+| volání | čas |
+|---|---|
+| `\in_array('c', $list, strict: true)` | 677 ms |
+| `\in_array('c', $list, true)` | 499 ms |
+| `\in_array('c', ['a', 'b', 'c', 'd'], true)` | 170 ms |
+
+Druhý řádek ukazuje bezrámcové volání, třetí přímou instrukci nad předem sestavenou hash tabulkou. Předání pojmenovaného argumentu běh zpomalí dokonce víc než nekvalifikované volání ve jmenném prostoru: `str_contains($s, 'x')` bez lomítka trvá 304 ms, zatímco `\str_contains($s, needle: 'x')` zabere 462 ms.
+
+Rozbalené argumenty (např. `\strlen(...$args)`) zkratky vypnou také, protože kompilátor předem nezná jejich počet. Bezrámcová volání jsou navíc dostupná jen pro konkrétní počty argumentů: `preg_match($pattern, $s)` běží bez rámce, zatímco varianta s předaným polem zachycených skupin `preg_match($pattern, $s, $matches)` už standardní rámec volání vyžaduje.
+
+
+Konstanty se dosadí rovnou
+==========================
+
+Vestavěné konstanty z PHP nebo jeho rozšíření (jako `PHP_EOL`, `PHP_INT_MAX`, `PHP_VERSION_ID` nebo `E_ALL`) se za běhu nemění. Kompilátor proto jejich literální hodnoty dosazuje přímo, takže `'a' . \PHP_EOL` se přeloží do jediného spojeného řetězcového literálu. Mnohem důležitější než ušetřené načítání konstanty je ale to, co toto dosazení umožní dál: OPcache Optimizer zahrne dosazené konstanty do analýzy větví a zcela odstraní mrtvý kód:
+
+```php
+if (\PHP_VERSION_ID >= 80400) {
+	// kód pro nové PHP
+} else {
+	// kód pro starší PHP
+}
+```
+
+Při překladu na PHP 8.5 se podmínka vyhodnotí a zahodí: první větev zůstane a kód z větve `else` z výsledných opkódů zmizí. Naprosto stejně dopadnou podmínky jako `if (\PHP_OS_FAMILY === 'Windows')`.
+
+Název konstanty musí být opět jednoznačný. Nekvalifikované `PHP_VERSION_ID` ve jmenném prostoru může odkazovat na `App\PHP_VERSION_ID` ([přesně jako u funkcí |php-functions-in-namespaces#Jedno jméno, dva významy]). PHP proto musí vyhodnocení odložit na běh, takže celá podmínka i s mrtvými větvemi musí v paměti zůstat. Vyřeší to zápis `\PHP_VERSION_ID` nebo `use const PHP_VERSION_ID;`. Jedinou výjimkou jsou `true`, `false` a `null`, které PHP dosazuje bezpodmínečně.
+
+Uživatelské globální konstanty OPcache přímo nedosazuje, protože jejich hodnoty se mezi jednotlivými HTTP požadavky mohou lišit.
+
+
+Jen tam, kde to kompilátor využije
+----------------------------------
+
+Nejjednodušší by bylo přidat zpětné lomítko nebo import pro úplně každou konstantu, kterou PHP definuje. Právě to běžné nástroje dělají: lomítko vkládají před každou vestavěnou konstantu. Jenže izolované dosazení hodnoty ušetří jen načtení konstanty (v našich testech zhruba 2,5 nanosekundy). Skutečný výkonnostní přínos dorazí teprve tehdy, když kompilátor může s touto hodnotou dál počítat: v podmínce, jejíž mrtvou větev vyřadí, nebo uvnitř složeného výrazu vyhodnoceného předem, jako je `ENT_QUOTES | ENT_HTML5`.
+
+DressCode proto zkoumá okolní syntaktický kontext každé konstanty. Zápis `PHP_VERSION_ID` uvnitř `if (PHP_VERSION_ID >= 80400)` automaticky dostane import přes `use const`, protože se tím ze zkompilované paměti vymaže celá mrtvá větev. Naopak `E_USER_DEPRECATED` předaná do `trigger_error()` zůstane netknutá, protože import by tam nepřinesl nic než zbytečný řádek navíc v hlavičce souboru.
+
+Toto chování jsme ověřili na velkém open-source projektu s téměř třemi tisíci soubory. Holé konstanty PHP se objevily na 627 místech, ale kompilátor mohl navazující výrazy aktivně optimalizovat jen na 117 z nich. Plošný import všeho by přidal 457 nových řádků s importy do 136 souborů. DressCode jich přidal jen 82 do 40 souborů (více než pětkrát méně), a přitom zachytil každé jednotlivé místo, kde optimalizace kompilátoru skutečně hrají roli.
+
+
+Nečekejte zázraky
+=================
+
+Tyto zkratky zrychlí jednotlivá volání o nanosekundy. V běžných webových aplikacích, které většinu času tráví čekáním na databázové dotazy, síťovou latenci nebo diskový vstup a výstup, mikrooptimalizace volání funkcí odezvu stránky viditelně neposune. Okamžitý přínos ale uvidíte v kódu, který běží v těsných smyčkách: v parserech, šablonovacích systémech, hromadném zpracování polí nebo základních knihovnách volaných tisíckrát při každém požadavku. A co je nejlepší, nestojí vás to nic: DressCode kód upraví sám a ten zůstane perfektně čitelný, pouze s několika málo importy navíc a s čistým `true` namísto `strict: true`.
+
+
+Sada compilerOptimizations
+==========================
+
+Hlídat všechna tato nízkoúrovňová pravidla kompilátoru ručně by bylo vyčerpávající. Celý proces proto automatizuje [sada |configuration#Standardy a sady] `compilerOptimizations`. Stačí ji přidat ke svému standardu:
+
+```neon
+use:
+	- compilerOptimizations
+```
+
+Žádný coding standard tuto sadu nezapíná ve výchozím stavu. Sada selektivně importuje funkce, se kterými kompilátor zachází zvlášť, a to pouze tam, kde alespoň jedno volání se zadanými argumenty bude mít z optimalizace skutečný užitek. Importuje konstanty tam, kde kompilátor může výrazy aktivně předpočítat (jako alternativu pro konstanty povoluje i zpětná lomítka). Všechny ostatní globální funkce a konstanty píše holé, protože jejich kvalifikace nepřináší žádný výkonnostní zisk. A u volání, která kompilátor optimalizuje, převede bezpečné pojmenované argumenty zpět na poziční a rozbalené argumenty nahlásí.
+
+Sadu tvoří čtyři rozhodnutí ze sekce [`qualification` |decisions/qualification]: `function.global: bare`, `function.optimized: imported`, `constant.global: bare` a `constant.optimized: [imported, backslashed]`. Pokud dáváte před importy přednost zpětným lomítkům, nastavte pro optimalizované názvy `backslashed` (podrobnosti najdete na stránce [Jak se píšou globální jména |php-functions-in-namespaces#Jak se píšou globální jména]).
+
+Volání, která lze přímo nahradit nativními jazykovými konstrukcemi (jako `is_null($x)` za `$x === null` nebo `intval($x)` za `(int) $x`), tato sada neřeší. Takové úpravy patří k rozhodnutím ze sekce [`hygiene` |decisions/hygiene]: jazykové konstrukce nepotřebují kompilátorové zkratky, běží maximální rychlostí ze své podstaty a jmenné prostory na ně nemají vliv. Standard `nette` je zapíná rovnou.
+
+Tady je metoda před optimalizací v projektu cíleném na PHP 8.4 s `nameResolution: certain`:
+
+```neon
+use:
+	- compilerOptimizations
+nameResolution: certain
+targets:
+	php: '8.4'
+```
+
+```php .[before]
+namespace App;
+
+class Access
+{
+	public function isAllowed(array $roles, string $role): bool
+	{
+		if (PHP_VERSION_ID < 80400) {  // Global constant `PHP_VERSION_ID` must be imported.
+			trigger_error('Old PHP', E_USER_DEPRECATED);
+		}
+
+		return in_array($role, $roles, strict: true) && strlen($role) > 2;  // A named argument disables the compiler optimization of `in_array()`. // Global function `strlen()` must be imported.
+	}
+}
+```
+
+```php .[after]
+namespace App;
+
+use function strlen;
+use const PHP_VERSION_ID;
+
+class Access
+{
+	public function isAllowed(array $roles, string $role): bool
+	{
+		if (PHP_VERSION_ID < 80400) {
+			trigger_error('Old PHP', E_USER_DEPRECATED);
+		}
+
+		return in_array($role, $roles, true) && strlen($role) > 2;
+	}
+}
+```
+
+Import získala funkce `strlen()` (kterou PHP optimalizuje vždy) a konstanta `PHP_VERSION_ID` (kterou kompilátor vyhodnotí, aby odstranil mrtvou větev). Volání `in_array()` zůstalo holé: import by pomohl jen u pole zapsaného přímo jako literál, zatímco `$roles` je proměnná, a bezrámcové volání z PHP 8.4 spolehlivě funguje i s holými jmény. Pojmenovaný argument `strict` byl ale odstraněn, protože bezrámcové volání vypínal. A `E_USER_DEPRECATED`, předaná jen jako argument funkce, zůstala holá: import by neušetřil nic kromě načtení konstanty. Proč je tento cílený přístup lepší než plošné importy, ukazují [měření výše |#Jen tam, kde to kompilátor využije].
+
+Všechny tyto automatické úpravy stojí na tom, že jde o skutečné globální funkce PHP. Pokud konfigurace neuvádí `nameResolution: certain`, nahlásí je DressCode jako rizikové opravy a vyžaduje výslovné svolení (viz [Řekněte DressCode, co je co |php-functions-in-namespaces#name-resolution]).
+
+Sada kód optimalizuje bez ohledu na vaši aktuální cílovou verzi PHP. Funkce optimalizované až v novějších verzích PHP kvalifikuje dopředu: starší běhová prostředí zkratku prostě ignorují, aniž by se cokoliv rozbilo, a jakmile PHP zvednete, kód je okamžitě připravený. Pojmenované argumenty se převádějí jen tehdy, když stojí přesně na pozici svého parametru, takže sémantika volání zůstává zachována. I tady se verze PHP ignoruje, protože poziční argument je správně všude.
+
+
+Shrnutí
+=======
+
+- PHP překládá zdrojový kód do instrukcí a pro desítky funkcí a konstant nabízí zkratky: vykonání jedním opkódem, vyhodnocení při kompilaci a bezrámcová volání.
+- Téměř všechny zkratky vyžadují jednoznačné názvy: `\strlen()`, `use function strlen;` nebo soubory bez jmenných prostorů. Totéž platí pro konstanty jako `PHP_VERSION_ID`.
+- Bezrámcová volání představená v PHP 8.4 fungují spolehlivě i s nekvalifikovanými názvy uvnitř jmenných prostorů.
+- Pojmenované argumenty a rozbalování polí (`...$args`) všechny zkratky kompilátoru vypínají.
+- Sada `compilerOptimizations` kód zformátuje tak, aby PHP mohlo své zkratky využít: kvalifikuje funkce tam, kde přinášejí reálný výkonnostní zisk, a konstanty importuje jen tam, kde je kompilátor může dál vyhodnotit.
+
+{{maintitle: Rychlejší volání funkcí v PHP: lomítko, import a OPcache}}
+{{description: Proč je ve jmenném prostoru funkce s lomítkem až třikrát rychlejší, co PHP a OPcache spočítají předem a jak kód zapíše sada compilerOptimizations.}}

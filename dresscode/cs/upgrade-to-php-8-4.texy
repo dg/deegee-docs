@@ -1,0 +1,270 @@
+Přechod na PHP 8.4
+******************
+
+.[perex]
+Při přechodu na PHP 8.4 změní DressCode `foreach` hledající první shodu na `array_find()`, `int $x = null` na `?int $x = null` a `(new Foo())->bar()` na `new Foo()->bar()`. Zavržené prvky s přímou náhradou rovnou opraví a zbytek, třeba `E_STRICT`, ohlásí. Přepsaný kód navíc v témže běhu upraví podle vašeho standardu.
+
+
+Jak to vypadá
+=============
+
+Třída `Invoice` je psaná pro PHP 8.3. Jakmile projekt začne vyžadovat PHP 8.4, změní se v ní šest míst. Konfigurace přidává ke standardu sady `modernizations` a `deprecations`. `nameResolution: certain` říká, že jmenné prostory projektu žádné vlastní funkce nedeklarují, takže `round()` i `fputcsv()` jsou jistě vestavěné funkce PHP. Klíč `targets` udává cílovou verzi PHP, kterou by DressCode jinak vyčetl z `composer.json`:
+
+```neon
+use:
+	- perCs
+	- modernizations
+	- deprecations
+
+nameResolution: certain
+
+targets:
+	php: '8.4'
+```
+
+```php .[before]
+final class Invoice
+{
+    /** @param list<Item> $items */
+    public function __construct(
+        private array $items,
+    ) {}
+
+    public function hasGift(): bool
+    {
+        foreach ($this->items as $item) {
+            if ($item->isGift()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public function findItem(string $sku): ?Item
+    {
+        foreach ($this->items as $item) {
+            if ($item->sku === $sku) {
+                return $item;
+            }
+        }
+        return null;
+    }
+
+    public function price(Item $item, Discount $discount = null): float
+    {
+        return round($item->price * ($discount?->ratio ?? 1), 2, PHP_ROUND_HALF_UP);
+    }
+
+    public function export(string $file): void
+    {
+        $handle = fopen($file, 'w');
+        foreach ($this->items as $item) {
+            fputcsv($handle, [$item->sku, $this->price($item)]);
+        }
+    }
+
+    public function render(): string
+    {
+        return (new InvoiceTemplate())->render($this->items);
+    }
+}
+```
+
+Po jediném spuštění `dresscode fix`:
+
+```php .[after]
+final class Invoice
+{
+    /** @param list<Item> $items */
+    public function __construct(
+        private array $items,
+    ) {}
+
+    public function hasGift(): bool
+    {
+        return array_any($this->items, fn($item) => $item->isGift());
+    }
+
+    public function findItem(string $sku): ?Item
+    {
+        return array_find($this->items, fn($item) => $item->sku === $sku);
+    }
+
+    public function price(Item $item, ?Discount $discount = null): float
+    {
+        return round($item->price * ($discount?->ratio ?? 1), 2, RoundingMode::HalfAwayFromZero);
+    }
+
+    public function export(string $file): void
+    {
+        $handle = fopen($file, 'w');
+        foreach ($this->items as $item) {
+            fputcsv($handle, [$item->sku, $this->price($item)], escape: '\\');
+        }
+    }
+
+    public function render(): string
+    {
+        return new InvoiceTemplate()->render($this->items);
+    }
+}
+```
+
+Čtyři změny využívají novinky PHP 8.4: ze dvou smyček se staly funkce `array_any()` a `array_find()`, režim zaokrouhlení teď určuje případ výčtu `RoundingMode` a operátor `new` už kolem sebe nepotřebuje závorky. Zbylé dvě změny řeší prvky, které PHP 8.4 zavrhlo: parametr `$discount` dostal `?` a `fputcsv()` předává argument `escape` výslovně se zpětným lomítkem, které dosud platilo jako výchozí, takže výsledný CSV soubor zůstane stejný.
+
+
+Co se přepíše
+=============
+
+Sada `modernizations` přepíše kód tak, aby využíval novinky PHP 8.4. Za každou z nich stojí rozhodnutí, které můžete zapnout i samostatně bez celé sady, například zápisem `upgrading.functions.roundingMode: required`.
+
+| novinka | před | po | oprava |
+|---|---|---|---|
+| `array_any()`, `array_all()`, `array_find()`, `array_find_key()`, `upgrading.functions.arraySearchFunctions` | `foreach`, který vrací první vyhovující položku | `array_find($items, fn($item) => $item->sku === $sku)` | opraví se; riziková, kde smyčka může procházet objekt |
+| tytéž funkce místo `array_filter()` | `array_key_first(array_filter($a, fn($v) => $v === 0))` | `array_find_key($a, fn($v) => $v === 0)` | opraví se; riziková, kde callback může dělat víc než porovnávat |
+| `RoundingMode`, `upgrading.functions.roundingMode` | `round($x, 2, PHP_ROUND_HALF_UP)` | `round($x, 2, RoundingMode::HalfAwayFromZero)` | opraví se |
+| `new` bez závorek, `classes.instantiationWrapping` | `(new Foo())->bar()` | `new Foo()->bar()` | opraví se; vyžadují ho i standardy `perCs` a `nette` |
+| `#[\Deprecated]`, `upgrading.phpdoc.deprecated` | `/** @deprecated 2.1 use format() */` | `#[\Deprecated('use format()', since: '2.1')]` | riziková: PHP pak hlásí každé použití zastaralého kódu |
+
+.[note]
+Přepis na PHP 8.4 projekt nepředběhne. Dokud `require.php` v `composer.json` povoluje PHP 8.3, žádné `array_find()` se v kódu neobjeví a `dresscode config` u daného rozhodnutí uvede `no effect: php`.
+
+
+Co PHP 8.4 zavrhlo
+==================
+
+Sada `deprecations` opraví vše, co má přímou náhradu, a zbytek ohlásí i s verzí, která daný prvek zavrhla. Stejně jako přepisy na novinky se řídí dolní mezí v `composer.json`: zavržené prvky z PHP 8.4 se začnou hlásit až ve chvíli, kdy projekt vyžaduje aspoň PHP 8.4.
+
+| zavržené | DressCode |
+|---|---|
+| parametr, který připouští `null` jen díky výchozí hodnotě, `int $x = null` | opraví se: `?int $x = null` |
+| výchozí `escape` u `fputcsv()`, `fgetcsv()` a `str_getcsv()` | opraví se: argument `escape` se vypíše se zpětným lomítkem, které měl jako výchozí |
+| `E_STRICT` | ohlásí se |
+| `E_USER_ERROR` předaný `trigger_error()` | ohlásí se: místo něj vyhoďte výjimku |
+| `_` jako jméno třídy | ohlásí se |
+| `lcg_value()`, `mysqli_ping()`, `mysqli_kill()`, `mysqli_refresh()`, `xml_set_object()`, `intlcal_set()`, `intlgregcal_create_instance()` | ohlásí se |
+| `DOM_PHP_ERR`, `SOAP_FUNCTIONS_ALL`, `SUNFUNCS_RET_*`, `MYSQLI_STORE_RESULT_COPY_DATA` | ohlásí se |
+
+Každý nález uvádí verzi PHP, která daný prvek zavrhla:
+
+/--pre .[terminal]
+src/Bootstrap.php:11:34: error: Constant `E_STRICT` is deprecated: since PHP 8.4. [upgrading.php.deprecatedApi]
+src/Config.php:17:47: error: Passing `E_USER_ERROR` to `trigger_error()` is deprecated since PHP 8.4 in favor of throwing an exception. [upgrading.php.deprecatedArgument]
+\--
+
+
+Co zbude na vás
+===============
+
+DressCode nenajde všechno, co PHP 8.4 zavrhlo. Metody `SplFileObject` pro práci s CSV nechá být, protože ze samotného kódu nepozná, nad jakým objektem se volají. Neohlásí ani konstanty `CURLOPT_BINARYTRANSFER`, `MYSQLI_REFRESH_*` a `SID`, `DatePeriod` vytvořený z řetězce, umocnění nuly na záporný exponent nebo nastavení session jako `session.sid_length`. Ty zkontrolujte ručně podle [souboru UPGRADING k PHP 8.4 |https://github.com/php/php-src/blob/php-8.4.0/UPGRADING], který vyjmenovává všechna zavržení této verze.
+
+
+Rizikové opravy
+===============
+
+Úprava, která by mohla změnit chování programu, počká, dokud její rozhodnutí nepovolíte v `fixRisky`. U PHP 8.4 jde hlavně o `#[\Deprecated]`. Anotace `@deprecated` slouží jen jako informace pro čtenáře, kdežto atribut přiměje PHP vyvolat hlášení při každém použití. DressCode přesune verzi z anotace do parametru `since` a zbytek textu použije jako zprávu. V PHP 8.4 lze atribut umístit na funkci, metodu, konstantu třídy a případ výčtu; traity a konstanty definované klíčovým slovem `const` jej přijímají až od PHP 8.5.
+
+```neon
+use:
+	- perCs
+	- modernizations
+
+fixRisky:
+	- upgrading.phpdoc.deprecated
+
+targets:
+	php: '8.4'
+```
+
+```php .[before]
+class Invoice
+{
+    /** @deprecated 2.1 use format() */
+    public function toString(): string
+    {
+        return $this->format();
+    }
+}
+```
+
+```php .[after]
+class Invoice
+{
+    #[\Deprecated('use format()', since: '2.1')]
+    public function toString(): string
+    {
+        return $this->format();
+    }
+}
+```
+
+Nové funkce pro pole berou jen pole a callback volají jen do chvíle, kdy znají odpověď. Přepis proto počká u `foreach` přes `iterable` nebo přes hodnotu neznámého typu a také u `array_filter()` s callbackem volajícím metodu, protože takový callback by mohl počítat svá volání nebo vyhodit výjimku až u pozdější položky. Které smyčky procházejí pole, sdělí DressCode [typy z PHPStanu |phpstan-types]; o zbytku rozhodnete případ od případu příkazem `dresscode fix --ask-risky`.
+
+.[warning]
+Ve jmenném prostoru může volání `round()` nebo `fputcsv()` bez úvodního zpětného lomítka znamenat funkci z tohoto prostoru. DressCode taková volání přepíše jen tehdy, když konfigurace obsahuje `nameResolution: certain`; do té doby čekají jako rizikové opravy, viz [Funkce a konstanty ve jmenných prostorech |php-functions-in-namespaces].
+
+
+Property hooks
+==============
+
+PHP 8.4 přineslo také property hooks, kód, který se spustí při čtení nebo zápisu vlastnosti. Představují novou syntaxi, nikoliv kratší zápis té staré, takže na ně žádné rozhodnutí kód nepřepisuje. DressCode je však čte jako jakýkoliv jiný kód. Jeho parser [PhpSyntax |phpsyntax:] staví syntaktický strom podle gramatiky PHP, takže tělo property hooku je pro něj tělo jako každé jiné a dosáhnou do něj přepisy i pravidla vašeho standardu:
+
+```neon
+use:
+	- perCs
+	- modernizations
+
+targets:
+	php: '8.4'
+```
+
+```php .[before]
+final class User
+{
+    public string $email {
+        set(string $value) {
+            if (strpos($value, '@') === false) { throw new ValueError('Invalid e-mail'); }
+            $this->email = strtolower($value);
+        }
+    }
+}
+```
+
+```php .[after]
+final class User
+{
+    public string $email {
+        set(string $value) {
+            if (!str_contains($value, '@')) {
+                throw new ValueError('Invalid e-mail');
+            }
+            $this->email = strtolower($value);
+        }
+    }
+}
+```
+
+Nástroje, jejichž pravidla pracují přímo s plochým polem tokenů, to mají s novou syntaxí těžší, a není to vina jejich autorů: každé pravidlo se ji musí naučit samo. Skoro dva roky po vydání PHP 8.4 vede [issue PHP_CodeSnifferu |https://github.com/PHPCSStandards/PHP_CodeSniffer/issues/734], které novou syntaxi sleduje, podporu zápisu property hooků v tokenizeru pořád mezi úkoly, na které teprve dojde.
+
+
+Krok za krokem
+==============
+
+Samotný DressCode vyžaduje PHP 8.4, takže u projektu běžícího na PHP 8.3 jej nainstalujte globálně, a nikoliv jako vývojovou závislost. K upgradu potřebuje konfiguraci `dresscode.neon`; pokud ji projekt ještě nemá, změří ji z kódu `dresscode init`.
+
+1. Rozdělanou práci commitněte nebo odložte, ať diff ukazuje jen to, co změnil DressCode.
+2. V `composer.json` zvedněte `require.php` na `^8.4`, a pokud ho projekt definuje, upravte i `config.platform.php`.
+3. Podívejte se příkazem `dresscode check`, kolik míst se bude měnit, a pusťte `dresscode fix`. Konfigurace k tomu potřebuje sady `modernizations` a `deprecations`. Když je v ní mít nechcete, použijte `dresscode fix --use modernizations --use deprecations --only modernizations --only deprecations`.
+4. Projděte, co zůstalo na vás. O provedení čekajících rizikových oprav rozhodnou typy, `nameResolution`, nebo vy.
+5. Výsledný upgrade uložte do samostatného commitu bez dalších věcných změn.
+
+
+Kam dál
+=======
+
+- [Přechod na novější PHP |upgrading-php], PHP 8.5, 8.6 i verze předcházející PHP 8.4.
+- [Typy z PHPStanu |phpstan-types], aby co nejméně přepisů na `array_find()` a související funkce čekalo jako rizikové opravy.
+- [Sekce upgrading |decisions/upgrading] se všemi rozhodnutími pro novější verze PHP.
+
+{{maintitle: Přechod na PHP 8.4: automatický přepis kódu}}
+{{description: Přechod na PHP 8.4: DressCode přepíše kód na array_find(), array_any() a RoundingMode a opraví nebo ohlásí, co PHP 8.4 zavrhlo, třeba int $x = null.}}

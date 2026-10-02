@@ -1,0 +1,116 @@
+Testování pravidel
+******************
+
+.[perex]
+Test pravidla tvoří fixtury, tedy soubory s kódem před opravou, po ní a s očekávanými nálezy, a k tomu jediný řádek volající `RuleTester`. Ten kromě výstupu a nálezů ověří i idempotenci, zachování komentářů, funkčnost potlačení a to, že pravidlo neopraví vůbec nic bez ohlášení.
+
+
+Fixtury
+=======
+
+Každé pravidlo se testuje ve vlastním adresáři fixtur. Fixtura je skupina až tří souborů se shodným názvem:
+
+- `basic.code` obsahuje kód před opravou;
+- `basic.expected` obsahuje kód po opravě; pokud soubor chybí, pravidlo nesmí v kódu nic změnit;
+- `basic.violations` obsahuje očekávaná hlášení, každé na samostatném řádku ve tvaru čísla řádku a zprávy:
+
+```
+3: The message of an exception must end with a period.
+6: The message of an exception must end with a period.
+```
+
+Fixtura neslouží jako ukázka do dokumentace: má být ošklivá a plná hraničních případů. Komentář uprostřed konstrukce, zápis na jednom řádku i roztažený přes tři, prázdné tělo, interpolovaný řetězec nebo alternativní syntaxe, přesně na takových místech pravidla obvykle selžou.
+
+Soubory `.expected` a `.violations` nemusíte sestavovat ručně: metody `RuleTester::collectOutput()` a `RuleTester::collectViolations()` je vygenerují přesně v požadovaném formátu podle chování pravidla nad fixturou, takže si je necháte zapsat a zkontrolujete jen diff (viz [níže |#RuleTester]).
+
+Rozhodnutím, která pravidlo vynucuje, musí fixtura nastavit hodnotu. Jinak zůstanou ve stavu `keep`, pravidlo neudělá nic a tester bude trvat na tom, aby fixtura nic nezměnila ani neohlásila. Hodnoty pro celý adresář patří do souboru `values.neon` vedle fixtur a zapisují se stejně jako v konfiguraci:
+
+```neon
+acme:
+	debugCalls: forbidden
+```
+
+V úvodních komentářích může fixtura upřesnit své nastavení: uvést hodnoty platné jen pro sebe jako JSON vrstvený nad `values.neon`, cílovou verzi PHP, maximální délku řádku, slovo `risky`, které pravidlu povolí i opravy měnící chování programu, a slovo `run`, s nímž tester kód před opravou i po ní spustí a ověří, že oba běhy vypíší totéž a skončí se stejným výsledkem:
+
+```php
+<?php
+// {"mistakes.debugOutputFunctions": ["var_dump", "dump"]}
+// php 8.4
+// lineLength 80
+// risky
+```
+
+Klíč zapisujte celou cestou. Pokud všechna rozhodnutí pravidla leží v jediné sekci, stačí klíč bez jejího názvu, takže `{"debugCalls": "keep"}` znamená `acme.debugCalls`. Stejně funguje i cizí klíč, který pravidlo pouze čte, jako v ukázce parametr jádra `mistakes.debugOutputFunctions`.
+
+Bez zadaného limitu se délka řádku měří proti 120 znakům, stejně jako ve standardech. Bez uvedené verze se pravidlo testuje na verzi vyžádané v `requires`, případně na PHP 8.0, pokud žádnou neuvedlo; verze předaná testeru parametrem `$phpVersion` má před hlavičkou přednost. Testy nikdy neběží podle verze interpretu, který je zrovna spouští, verdikt pravidla totiž nesmí záviset na konkrétním stroji.
+
+Bez direktivy `risky` se rizikový výskyt pouze ohlásí a soubor `.expected` jej musí ponechat beze změny. Slovem `risky` opravu povolíte; pokud by po běhu zůstala neprovedená, fixtura selže. Hlášení rizikové opravy v souboru `.violations` doplňuje odsazený řádek s informací, co by o riziku rozhodlo, a s případným důvodem od pravidla, takže tester zkontroluje i příčinu rizika:
+
+```
+4: The loop must be written with `array_any()`.
+	risky TypeUnknown: the loop may go through an object, which `array_any()` does not take
+```
+
+Co deklarují jmenné prostory mimo fixturu, popisují hlavičky ve tvaru položek příkazu `use`, stejně jako konfigurační klíče [`namespaces` a `nameResolution` |php-functions-in-namespaces]:
+
+```php
+<?php
+// namespacedFunctions App\helper, App\Utils\{format}
+// namespacedConstants App\LIMIT
+// nameResolution certain
+```
+
+Informace o typech získává pravidlo z PHPStanu nainstalovaného v projektu, kde testy běží; ten je vyhodnotí nad samotnou fixturou a nad deklaracemi z podsložky `stubs/` v adresáři fixtur. Typy pravidlo dostane ve dvou případech:
+
+- pravidlo s vlastností `typesRequired` vždy, přičemž hlavička `// types off` v jeho fixtuře znamená chybu;
+- pravidlo, kterému typy pouze pomáhají, je dostane tam, kde existuje složka `stubs/` a fixtura neobsahuje hlavičku `// types off`. Fixtura s touto hlavičkou pak testuje, co pravidlo odhalí bez typů jen z viditelných deklarací.
+
+
+RuleTester
+==========
+
+```php
+use DressCode\Testing\RuleTester;
+use Tester\Assert;
+
+Assert::noError(fn() => RuleTester::run(ExceptionMessagePeriodRule::class, __DIR__ . '/fixtures/exceptionMessagePeriod'));
+```
+
+Metoda `run()` projde všechny soubory `*.code` v adresáři a vrátí jejich počet; prázdný adresář bez nich znamená chybu, nikoliv úspěch. Selhání ohlásí výjimka `DressCode\Testing\TestFailure` s názvem fixtury a diffem, takže ho každý testovací framework srozumitelně zobrazí. Nette Tester vyžaduje v každém testu alespoň jednu aserci, proto volání v ukázce balíme do `Assert::noError()`; v PHPUnit stačí jedno běžné volání v testovací metodě.
+
+U každé fixtury tester prověří:
+
+- **výstup** odpovídá souboru `.expected` (nebo původnímu vstupu, když `.expected` chybí);
+- **nálezy** odpovídají souboru `.violations` řádek po řádku i ve shodném pořadí a zpráva každého z nich končí tečkou;
+- **idempotenci**: opakované spuštění pravidla nad vlastním výstupem už nezmění ani bajt;
+- **komentáře**: ve výstupu zůstaly všechny komentáře ze vstupu, pokud pravidlo nemá nastaveno `modifiesComments`;
+- **potlačení**: s direktivou `dresscode:ignoreFile` v hlavičce pravidlo nic neohlásí ani neupraví;
+- **kontrakt oprav**: žádná změna stromu bez úspěšného hlášení, žádný nález pod rozhodnutím, které pravidlo nedeklarovalo, žádný nález bez `fixable: false` po průchodu, který nic nezměnil, a žádné neprovedené rizikové porušení ve fixtuře s `// risky`, kde byla oprava povolená;
+- **zbytek**: nálezy z posledního průchodu přesně odpovídají tomu, co nad výsledným výstupem ohlásí čerstvý běh;
+- **strom**: každý uzel odkazuje na správného rodiče, což by chybné vložení porušilo.
+
+Pokud pravidlo potřebuje předat závislosti do konstruktoru, zadejte místo třídy továrnu `fn(array $values): Rule`. Ta dostane hodnoty z hlavičky fixtury přesně tak, jak jsou zapsané v JSONu (bez hlavičky obdrží prázdné pole), a vrátí hotovou instanci; tester u továrny nevolá `configure()` a nálezy neporovnává s hodnotami rozhodnutí. Pravidlo vyžadující vlastní analýzu pluginu (například `ClockRule` žádá analýzu `Clock`, kterou jádro samo sestavit neumí) dostane její továrnu v parametru `analyses`, a to ve stejné struktuře jako u klíče `analyses` v konfiguraci a v manifestu pluginu:
+
+```php
+RuleTester::run(ClockRule::class, __DIR__ . '/fixtures/clock', analyses: [
+	Clock::class => fn(FileNode $file, string $path) => new Clock('noon'),
+]);
+```
+
+Pro specifické situace slouží drobnější nástroje: `RuleTester::runFixture()` spustí jedinou fixturu, `RuleTester::check()` otestuje hotovou instanci pravidla přímo nad řetězcem bez souborů (což oceníte při rychlé reprodukci), `RuleTester::collectViolations()` vrátí nálezy fixtury přímo ve formátu souboru `.violations` a `collectOutput()` dodá výstup v podobě souboru `.expected`. Metody `run()`, `runFixture()` i obě `collect*()` přijímají parametry `$phpVersion` a `analyses`. Metodě `check()` můžete místo limitu z hlavičky předat i kompletní styl pro zpracování kódu (`style: new Style(indent: '    ', maxLineLength: 80)`).
+
+
+Data pro upgrade knihoven
+=========================
+
+Balíček, který místo pravidel nebo po jejich boku přináší [data pro upgrade |replacement-maps], je testuje pomocí třídy `Testing\UpgradingTester`: ta ověří datové soubory proti nainstalované knihovně a cvičně opraví ukázku kódu se starým API přesně tak, jak by to proběhlo v reálném projektu. Vše podrobně rozebírá stránka [Mapy náhrad |replacement-maps#Kontrola dat].
+
+
+Zkouška v reálném provozu
+=========================
+
+Test pravidla prověří pravidlo samotné. Teprve běh nad skutečným kódem ale ukáže, jak se chová ve společnosti ostatních. Přepínač `dresscode check --strict-rules` udělá z každého porušeného kontraktu chybu místo varování a `--jobs 1` nechá všechno běžet v jediném procesu, kde se pohodlně ladí.
+
+Než pravidlo zveřejníte, pusťte `fix` nad větším cizím kódem, třeba nad adresářem `vendor/`, a projděte si diff. Idempotenci a komentáře ohlídá tester, vkus ne.
+
+{{maintitle: Jak otestovat vlastní pravidlo pro DressCode s RuleTesterem}}

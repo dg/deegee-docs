@@ -1,0 +1,42 @@
+Rozšiřování DressCode
+*********************
+
+.[perex]
+Vlastní pravidlo pro váš tým, preset pro všechny projekty, plugin, který je vydá jako balíček, analýza sdílená několika pravidly, nebo data pro upgrade, se kterými uživatelé vaší knihovny přejdou na její novou verzi: kdy zvolit který z pěti způsobů rozšíření a jak DressCode spustit z vlastního nástroje.
+
+
+Pět míst, kam se dá sáhnout
+===========================
+
+**Pravidlo** odpovídá na potřebu "chci hlídat ještě tohle". Deklaruje rozhodnutí, která vynucuje (jak je pojmenovat, rozebírá [Pravidlo do detailu |rule-contract#Rozhodnutí, která pravidlo prosazuje]), vyhledává jejich porušení a zpravidla nabízí i opravu. Uživatelé pak jeho rozhodnutí nastavují stejně jako rozhodnutí jádra: u projektových pravidel v sekci `project`, u pravidel z pluginu v sekci pojmenované po pluginu. Vlastní pravidlo napíšete za jediné odpoledne: [Jak napsat vlastní pravidlo |custom-rule].
+
+**Preset** řeší situaci "chci mít stejný styl na všech svých projektech". Je to NEON soubor se strukturou konfigurace, který nese konkrétní rozhodnutí. Může stavět na jiném presetu a uplatníte ho jak na celý projekt, tak jen na jeho část. Více v kapitole [Vlastní preset a plugin |presets-and-plugins].
+
+**Plugin** odpovídá na "chci rozšíření sdílet jako balíček". Jde o třídu implementující `DressCode\Plugin`, přes kterou balíček pro Composer dodá projektu svá pravidla, presety i analýzy. Načte se pouze tehdy, když ho projekt výslovně uvede v klíči `use`, protože přináší kód spouštěný při každé kontrole. O vzhledu kódu sám nerozhoduje: konkrétní rozhodnutí píše až projekt nebo preset. Podrobnosti popisuje stránka [Vlastní preset a plugin |presets-and-plugins].
+
+**Analýza** řeší situaci "tuhle informaci o souboru potřebuje víc různých pravidel". Je to obyčejná třída postavená nad syntaktickým stromem, kterou si pravidla vyžádají a jádro ji pro ně spočítá jen jednou. Mezi vestavěné patří [NameResolver a Scope |phpsyntax:analyses], `PhpDoc`, `PhpSymbols` s `PhpSignatures` (co deklaruje samotné PHP) a `Types` (informace o typech kódu z PHPStanu projektu). Více na stránce [Pravidlo do detailu |rule-contract#Analýzy].
+
+**Data pro upgrade** pomohou, když "nová verze knihovny přejmenovala API a uživatelé si mají kód upravit". Nejde o pravidla, ale o soubory NEON ve složce, na kterou balíček odkáže v `extra.dresscode.upgrading-dir`. Plní mapy jádra, jako je `upgrading.api.replacedClasses`, nebo mapy pravidel z pluginů. Viz [Mapy náhrad |replacement-maps].
+
+Co rozšířit nelze, je parser. Tvoří ho samostatná knihovna [PhpSyntax |phpsyntax:], jeho gramatikou je čisté PHP a strom, který z něj vzejde, je pro všechna pravidla totožný. Právě proto lze pravidla libovolně kombinovat, aniž by o sobě navzájem věděla. Stejně tak nepřidáte vlastní výstupní formát: výstup představuje samostatný kontrakt, a když potřebujete výsledky zpracovat jinde, sáhněte po JSONu z `dresscode check --format json`.
+
+Pojmy, se kterými stránky o rozšiřování pracují, například uzel, slot, průchod nebo nárok, shrnuje [slovníček |how-it-works#Pojmy jádra a pravidel]. Na které třídy DressCode se může rozšíření mezi verzemi spolehnout, uvádí stránka [Zpětná kompatibilita DressCode |compatibility#Veřejné API].
+
+
+DressCode uvnitř vlastního nástroje
+===================================
+
+Pokud DressCode vkládáte do vlastního nástroje s vlastní binárkou, spusťte uvnitř procesu celou aplikaci příkazové řádky, tedy třídu `DressCode\Console\Application`, a předejte jí konfiguraci, která má platit, když projekt nemá žádnou vlastní:
+
+```php
+use DressCode\Config;
+use DressCode\Console\Application;
+
+$application = new Application(script: __FILE__, defaultConfig: new Config(use: ['nette'], paths: ['src', 'tests']));
+exit($application->run($argv));
+```
+
+Argument `script` představuje vaši binárku: DressCode ji využívá ke spouštění paralelních pracovních procesů, aby všechny dostaly shodnou výchozí konfiguraci. Vše ostatní (příkazy, přepínače, formáty i paralelní běhy) zůstává stejné jako u příkazu `dresscode` a metoda `run()` vrací tytéž [exit kódy |cli#Exit kódy]. Chyby patřící k běhu vypíše `run()` na standardní chybový výstup: neplatné volání a chybnou konfiguraci s kódem `3`, selhání pravidla, pravidla v cyklu a chyby prostředí typu `RuntimeException` (například soubor, do kterého nelze zapisovat, nebo spadlý pracovní proces) s kódem `2`. Ostatní výjimky, třeba `LogicException` či `Error`, značí chybu v programu a `run()` je nechá probublat.
+
+{{maintitle: Rozšiřování DressCode: vlastní pravidla, presety a pluginy}}
+{{description: Kdy sáhnout po vlastním pravidle, presetu, pluginu pro Composer, analýze nebo datech pro upgrade knihovny a jak DressCode spustit z vlastního nástroje.}}

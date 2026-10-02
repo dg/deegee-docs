@@ -1,0 +1,156 @@
+Začínáme s DressCode
+********************
+
+.[perex]
+DressCode nainstalujete během minuty a můžete si ho nanečisto vyzkoušet na vlastním projektu, aniž by sáhl na jediný soubor. Hned uvidíte, kde se váš kód odchyluje od zvoleného standardu (například [PER Coding Style 3.1 |https://www.php-fig.org/per/coding-style/] či Nette), co přesně by automatická oprava změnila a jaké výhody by vám přinesla novější verze PHP. Formátování stylu i modernizaci na novější PHP a knihovny přitom DressCode zvládne v jediném běhu.
+
+
+Instalace
+=========
+
+DressCode je samostatný nástroj, nikoliv knihovna, takže ho můžete mít nainstalovaný úplně **mimo projekt**, který zrovna kontroluje. Nejjednodušší cestou je globální instalace přes Composer:
+
+```shell
+composer global require dresscode/dresscode
+```
+
+Adresář s globálními binárkami Composeru si přidejte do [systémové proměnné PATH |https://getcomposer.org/doc/03-cli.md#global] a příkaz `dresscode` pak spustíte odkudkoliv.
+
+V prostředí průběžné integrace (CI), kde potřebujete mít verzi nástroje pevně uzamčenou, se hodí instalace do samostatné složky:
+
+```shell
+composer create-project dresscode/dresscode temp/dresscode
+temp/dresscode/bin/dresscode check
+```
+
+A do třetice: DressCode můžete přidat přímo do projektu jako vývojovou závislost (`composer require --dev dresscode/dresscode`) a spouštět z `vendor/bin/dresscode`. Tuto variantu zvolte ve chvíli, kdy v projektu používáte také PHPStan. DressCode se ho pak přímo ptá na typy ve vašem kódu a dokáže díky tomu spolehlivě přepsat zastaralé API knihoven podle reálného typu proměnné (více na stránce [Typy z PHPStanu |phpstan-types]). Počítejte jen s tím, že samotný DressCode vyžaduje PHP 8.4 až 8.6, takže na některé z těchto verzí musí běžet i prostředí vašeho projektu, i kdyby kód samotný cílil na starší PHP. Závislosti DressCode (mimo jiné `nette/utils` 4.1) se navíc musí snést se závislostmi projektu; starší aplikaci, která to nesplní, nainstalujte DressCode i PHPStan globálně.
+
+Tohle bývá nejčastější zdroj nedorozumění: **verze PHP, na které běží samotný DressCode, a cílová verze PHP vašeho kódu jsou dvě zcela nezávislé věci.** Když máte DressCode nainstalovaný globálně nebo mimo projekt, může bez problémů běžet na PHP 8.5 a přitom kontrolovat kód psaný pro PHP 8.1. Cílovou verzi si sám vyčte ze sekce `require.php` v `composer.json` vašeho projektu a striktně se jí drží, takže vám do kódu nikdy nevloží syntaxi, které by cílové PHP nerozumělo. Podporovány jsou všechny verze od PHP 8.0 výše; starší verze PHP DressCode nepodporuje a při pokusu o jejich použití vás na to upozorní.
+
+DressCode je postavený minimalisticky: parser a bezztrátový syntaktický strom, na kterých vše stojí, tvoří samostatná knihovna [PhpSyntax |phpsyntax:] bez jakýchkoliv externích závislostí. K tomu využívá jen čtyři drobné balíčky z Nette, parser phpDocu z PHPStanu a porovnávač verzí z Composeru. Žádný framework.
+
+
+Co chcete udělat?
+=================
+
+DressCode zastane hned několik různých úkolů a pro každý z nich nabízí podrobného průvodce. Zvolte si cestu podle toho, co zrovna řešíte:
+
+- **Coding standard pro existující projekt:** [Formátování kódu krok za krokem |php-code-style] vás provede od prvního spuštění `dresscode init` až po standard, který za vás automaticky hlídá CI.
+- **Novější verze PHP:** [Přechod na novější PHP |upgrading-php] ukáže, jak kód psaný pro PHP 8.0 a novější elegantně přepsat tak, aby využíval novinky každé další verze až po PHP 8.6.
+- **Přechod z jiného nástroje:** [Přechod na DressCode krok za krokem |migration] předvede, jak snadno převést konfiguraci z PHP CS Fixeru, PHP_CodeSnifferu nebo Laravel Pintu.
+
+Pokud si ale chcete nástroj nejdřív oťukat v praxi, nikam neodcházejte. V následujících krocích spustíte na svém kódu tři příkazy a žádný z nich nezmění ani bajt.
+
+
+Kontrola PHP kódu bez jediné změny
+==================================
+
+DressCode nemá žádný vlastní styl, a proto se bez konfigurace záměrně nespustí. Kdyby totiž potichu vybral některý ze standardů, první `fix` by vám v jinak formátovaném projektu přepsal prakticky každý řádek. Pro rychlé vyzkoušení proto standard zvolte přepínačem `--use` a přidejte cesty ke složkám:
+
+```shell
+dresscode check src tests --use perCs
+```
+
+Výstup v terminálu vypadá takto:
+
+/--pre .[terminal]
+DRESS|CODE 1.3.0
+Config     none, using perCs
+Target     PHP 8.2 from `composer.json`
+Checking   214 files in /var/www/shop
+
+src/Cart.php
+  error   9:61  Expected a line break before the opening brace.         braces.position.function
+  error  10:17  The array must be written `[…]` instead of `array(…)`.  literals.arraySyntax.array
+  error  11:12  Expected no whitespace after the opening parenthesis.   spacing.padding.controlStructure
+  error  11:20  Expected at least one space before the `==` operator.   spacing.binaryOperator
+...
+
+FOUND  36 violations, a fix leaves 1 in 12 of 214 files
+\--
+
+Každý nález přesně říká, kde k porušení došlo (řádek a sloupec), co přesně je špatně (popis očekávaného stavu) a které konfigurační rozhodnutí kód porušuje. Cesta vpravo, například `braces.position.function`, je klíč konfigurace, se kterým můžete dál pracovat: nechat si ho vysvětlit i s povolenými hodnotami (`dresscode explain braces.position.function`), [nastavit mu jinou hodnotu |configuration], vyhledat ho v [katalogu pravidel |decisions/braces#braces.position.function] nebo [potlačit na jediném místě |suppressions-and-baseline].
+
+Hlavička výpisu odpovídá na dvě klíčové otázky, které jinak bývají zdrojem zbytečných nedorozumění: podle čeho se kontroluje (použitá konfigurace a presety) a pro jakou cílovou verzi PHP. Shrnutí na konci navíc prozradí, kolik nálezů by po spuštění `fix` v kódu ještě zůstalo.
+
+Každé hlášení je srozumitelná celá věta vztažená ke konkrétnímu místu. Kdekoliv DressCode něco měří, přesně vyčíslí očekávanou i nalezenou hodnotu (`Expected the statement indented by 12 spaces, 10 spaces found.`).
+
+Nálezy se přitom neomezují na vzhled. DressCode ohlásí i místa, která jsou nejspíš chybou, a opravu, která by mohla změnit chování programu, takzvanou [rizikovou opravu (risky fix) |configuration#risky-fixes], provede až s vaším svolením. Jak takové nálezy vypadají, ukazuje [úvodní stránka |@home#Víc než vzhled kódu].
+
+Exit kód je `0`, pokud je kód zcela čistý, a `1`, jakmile se objeví jakýkoliv nález. Stejný příkaz tak můžete okamžitě nasadit do [průběžné integrace |continuous-integration]. Přehled všech pěti exit kódů najdete v [referenci příkazové řádky |cli#Exit kódy].
+
+
+Oprava, než se stane
+====================
+
+Přidejte přepínač `--diff` a kontrola vám pod nálezy každého souboru rovnou ukáže přesný diff, který by vygeneroval příkaz `fix`:
+
+```shell
+dresscode check src tests --use perCs --diff
+```
+
+/--pre .[terminal]
+--- src/Cart.php
++++ src/Cart.php
+@@ -6,9 +6,10 @@
+
+ class Cart
+ {
+-    public function add(Product $product, int $count): void {
+-        $line = array($product, $count);
+-        if ( $count== 0) {
++    public function add(Product $product, int $count): void
++    {
++        $line = [$product, $count];
++        if ($count == 0) {
+             return;
+         }
+         $this->lines[] = $line;
+\--
+
+Do souborů se stále nic nezapisuje. Výsledný diff čtěte stejně jako pull request v code review: pokud upravuje věci, na kterých panuje v týmu shoda, je vybraný standard vašemu kódu velmi blízko. Pokud naopak přepisuje polovinu každého souboru, zjevně píšete v jiném stylu. Jiný standard můžete bleskově otestovat změnou jediného slova: `--use psr12`, `--use nette`, `--use symfony` nebo `--use laravel`.
+
+
+Náhled upgradu na novější PHP
+=============================
+
+DressCode kód nejen formátuje, ale také modernizuje na novější verze PHP. Stará se o to sada `modernizations`, kterou si můžete vyzkoušet i samostatně bez standardu, aby diff ukázal čistě jen přepisy:
+
+```shell
+dresscode check src --use modernizations --diff
+```
+
+```php .[before]
+return $article === null ? null : $article->getAuthor();
+```
+
+```php .[after]
+return $article?->getAuthor();
+```
+
+Cílovou verzi PHP si sada přečte ze sekce `require.php` v `composer.json` a nabídne jen ty konstrukce, které daná verze reálně podporuje. Zkuste ji zvednout, spusťte příkaz znovu a hned uvidíte, jaké moderní prvky může váš kód okamžitě využít. Takhle můžete postupovat od PHP 8.0 až po PHP 8.6, které teprve vyjde. Všechny možnosti přepisů a praktický postup popisuje stránka [Přechod na novější PHP |upgrading-php].
+
+
+Když chcete zapisovat
+=====================
+
+Zápis do souborů provádí příkaz `fix`, a ani ten bez konfigurace nezačne. Přepínač `--use perCs` z vaší zkoušky se nikam neuložil, takže samotný příkaz `dresscode fix` skončí s chybou a exit kódem `3`:
+
+/--pre .[terminal]
+Error: No `dresscode.neon` or `dresscode.php` found in `/var/www/shop` or above it, so there is no dress code to check against. Run `dresscode init` to have one made to measure from the code, or name a standard with `--use`.
+\--
+
+Mohli byste sice přepínač `--use perCs` zopakovat a nechat DressCode zapsat vše, co ukázal diff. Jenže v projektu s vlastním zavedeným stylem by to znamenalo obří nepřehledný diff, který v týmu nikdo neschválí. Daleko lepším prvním krokem je příkaz `dresscode init`: ten detailně zanalyzuje váš stávající kód, vybere k němu nejbližší standard, do `dresscode.neon` uloží jen reálné odchylky vašeho projektu a první automatickou opravu udrží v bezpečném rozsahu několika málo souborů. Celý proces vás provede stránka [Formátování kódu krok za krokem |php-code-style], od úvodního měření až po standard hlídaný v CI.
+
+
+Kam dál
+=======
+
+- [Formátování kódu krok za krokem |php-code-style], pokud chcete zavést coding standard do existujícího projektu a první commit udržet co nejmenší.
+- [Jak DressCode funguje |how-it-works], pokud vás zajímá vnitřní architektura a důvody, proč se nástroj chová právě takto.
+- [Typy z PHPStanu |phpstan-types], co všechno DressCode zvládne, když zná typy vašeho kódu.
+- [Konfigurace |configuration], kompletní přehled možností konfiguračního souboru včetně [vyzkoušení jednoho rozhodnutí na jeden běh |configuration#Jedno rozhodnutí na jeden běh: --set a --only].
+- [Integrace |integrations], jak zapojit kontrolu stylu do CI, Git hooků, editoru nebo k AI agentům.
+
+{{maintitle: Začínáme: instalace DressCode a kontrola PHP kódu}}
+{{description: Nainstalujte DressCode, nástroj na kontrolu a opravu stylu PHP kódu, a bez změny jediného souboru si prohlédněte nálezy, opravu i upgrade na novější PHP.}}

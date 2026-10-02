@@ -1,0 +1,52 @@
+Zpětná kompatibilita DressCode
+******************************
+
+.[perex]
+Když do standardu přibude s minoritní verzí DressCode nové rozhodnutí, může `fix` změnit i kód, který dřív nechával být. Hodnotu z vaší konfigurace ale nová verze nepřebije nikdy. Podobné záruky mají i nástroje, které čtou výstup, a vaše vlastní pravidla.
+
+
+Standardy a sady
+================
+
+Minoritní verze může přidat rozhodnutí do standardu i sady, a je to tak schválně: standard popisuje styl, nikoliv seznam pravidel zmrazený ke dni instalace. Jakmile se DressCode naučí hlídat další část stylu, kterou standard vyžaduje, získáte ji spolu s aktualizací.
+
+Pokud chcete mít tyto změny pod kontrolou, máte dvě možnosti. Buď verzi DressCode zamknete v `composer.lock` a zvednete ji vědomě i s prohlídkou diffu, který přinese. Nebo rozhodnutí, které vám nevyhovuje, nastavíte v konfiguraci na `keep`. Hodnota z konfigurace totiž přebije jakýkoliv preset, i ten, do kterého rozhodnutí přibylo až v nové verzi. Co máte v konfiguraci, se bez vašeho zásahu nezmění.
+
+Odkud se jednotlivé hodnoty vzaly, ukáže výpis [`dresscode config` |configuration#Co nakonec platí: dresscode config].
+
+
+Výstup pro nástroje
+===================
+
+Výstup ve formátu `json` nese klíč `version`. Jeho hodnota se zvedne jen tehdy, když některý klíč zmizí, přejmenuje se nebo změní svůj význam. Nové klíče mohou přibývat i v minoritních verzích, a nástroj čtoucí tento dokument by proto měl neznámé klíče ignorovat. Text zpráv u nálezů se měnit smí, ať kvůli srozumitelnosti, nebo přesnosti; nástroj, který podle nálezů jedná, by se proto měl řídit cestou rozhodnutí v klíči `decision`, a nikoliv samotným textem zprávy.
+
+Formát `lines` drží svou gramatiku, jeden řádek na nález ve tvaru `cesta:řádek:sloupec: závažnost: zpráva [rozhodnutí]`, takže matcher editoru nastavený podle [návodu |editors#Nálezy v editoru: formát lines] zůstane funkční i po aktualizaci. Formát `agent` píšeme pro model a jeho formulace se mění podle toho, co agentovi pomůže; jeho význam ne: čistý soubor se nehlásí, přepis pouze u zapsaného souboru a čísla řádků platí pro soubor, jak je teď na disku.
+
+
+Veřejné API
+===========
+
+Na tyto třídy se pravidlo, plugin i program vkládající DressCode do sebe mohou mezi minoritními verzemi spolehnout:
+
+- **psaní pravidel**: `Rule` s potomky `NodeRule` a `GapRule`, `RuleInfo`, `RuleContext`, `Claim`, `Space`, `Line`, `Gap`, `LineSplits`, `Style` s podobou importů `ImportStyle`, `Violation` a výčty `Stage`, `Severity`, `Tristate`, `Risk` a `DecisionKind`;
+- **rozhodnutí**: `Decision`, `Domain` s obory hodnot v `Domains\` (`Words`, `Shapes`, `Count`, `Flag`, `Names`, `Text`, `GrammarEntry`, `Map`), hodnoty `Values` a `Value` s vrstvou, která hodnotu nastavila (`Config\Layer`, `Config\LayerKind`), a katalog `Config\Catalogue`;
+- **konfigurace**: `Config`, `Profile`, `Override`, `Plugin` a `PluginManifest`; presety jsou soubory NEONu a jejich názvy;
+- **pomocníci pro pravidla**: `GlobalCalls` (kterou globální funkci volání volá), `CodeWriter` (kód zapsaný ve stylu daného souboru), `QualifiedNames` (obě části plně kvalifikovaného jména) a gramatika map v `Upgrading\` (`MemberMap`, `MemberMapGrammar`, `MemberMapEntry`, `MemberPattern`, `MemberMapMatch`, `ArgumentPattern`, `ArgumentPatternItem`, `ArgumentBindings`, `FunctionPattern`); vestavěná pravidla v `Rules\` pouze názvem a jmenným prostorem jejich třídy, abyste je mohli uvést v konfiguraci, jejich metody veřejné nejsou;
+- **analýzy a testování**: všechno v `Analyses\` kromě `Registry`, `PhpStan`, `Declarations`, `PhpSymbolsData` a `PhpSignaturesData`, dále `Testing\RuleTester` a `Testing\UpgradingTester` spolu s jejich výjimkou `Testing\TestFailure` a výsledkem souboru `FileResult`, který vrací `UpgradingTester::runSample()`;
+- **příkazová řádka**: `Console\Application` pro programy, které chtějí běh nástroje vložit do sebe (viz [DressCode uvnitř vlastního nástroje |extending#DressCode uvnitř vlastního nástroje]);
+- **výjimky**: `ConfigurationException`, `RuleException` a `ConvergenceException`;
+- z knihovny [PhpSyntax |phpsyntax:] vše, co není označené `@internal`: `Parser`, `Lexer`, `Printer`, `Node`, `Token`, `Trivia`, uzly, analýzy, `Style`, `Indentation`, výčty a `ParseException`.
+
+Co je označené `@internal`, se může změnit kdykoli: jádro, načítání a vyhodnocování konfigurace, zbytek příkazové řádky, výstupní formáty i pomocníci, které si vestavěná pravidla sdílejí jen mezi sebou. Program, který chce DressCode spustit, ho proto volá z příkazové řádky nebo přes `Console\Application`. Oba seznamy hlídá test, takže kvůli třídě, která není ani v jednom, testy selžou, místo aby se nedopatřením stala veřejným API.
+
+Některé veřejné třídy vytváří jen jádro: `FileResult`, `ImportStyle`, `LineSplits` nebo `MemberMapMatch` pravidlo čte, ale nevytváří, a jejich konstruktor je proto `@internal`.
+
+Pro veškeré veřejné API platí:
+
+- **Jména parametrů jsou kontrakt.** Metody se volají i s pojmenovanými argumenty, a tak se parametr v minoritní verzi nepřejmenuje.
+- **Veřejný výčet smí přibrat case.** `Severity` nebo `Risk` mohou v minoritní verzi dostat novou hodnotu. `match` nad nimi v pravidle nebo pluginu proto potřebuje větev `default`.
+- **Nové třídy uzlů.** Do stromu PhpSyntaxu může s minoritní verzí přibýt nový uzel pro novou syntaxi PHP, takže i `match` nad třídami uzlů potřebuje větev `default`.
+- **Pořadí pravidel není garantováno.** Pravidla se spouštějí v pořadí své registrace, to se však v minoritní verzi může změnit. Pravidlo nesmí spoléhat na to, že jiné pravidlo proběhne před ním, nebo až po něm. Informace si pravidla předávají pouze skrze rozhodnutí, styl běhu nebo analýzu souboru (viz [Pravidlo do detailu |rule-contract]).
+
+{{maintitle: Zpětná kompatibilita DressCode: co se mezi verzemi nezmění}}
+{{description: Na co se mezi verzemi DressCode můžete spolehnout: co smí minoritní verze změnit ve standardech a sadách, ve výstupu pro nástroje a ve veřejném API.}}
