@@ -1,853 +1,281 @@
-Modifying Element Behavior
-**************************
+Customizing Elements
+********************
 
 .[perex]
-This chapter describes how you can change the behavior of **existing elements** in Texy - for example, modify how images, links or formatting are processed. If you want to add **completely new syntax** that Texy doesn't know by default, read the chapter [Adding Custom Syntax |custom-syntax].
-
-Imagine you want the standard image syntax `[* URL *]` to recognize a special address `[* youtube:dQw4w9WgXcQ *]` and create an embedded player instead of a regular image.
-
-Or you want to colorize source code listings using a syntax highlighter. And so on. This is exactly what **element handlers** are for - functions that Texy calls when processing specific elements. For example, you register a handler for the `image` element that checks the URL, and if it starts with `youtube:`, returns an iframe instead of a standard image. You don't change the syntax, you just modify what happens with the found construct.
+Do you want an image with a `youtube:` address to render as a video, every heading to get a CSS class, code to be highlighted, or old links in your articles to fix themselves? You can hook into Texy's processing of the text at several points without touching its code. Everything here works the same for Markdown and for Texy syntax.
 
 
-Elements and Their Handlers
-===========================
+How Texy Processes Text
+=======================
 
-In Texy terminology, an **element** is the name for a type of item that can be processed in a document. For example, `image` is an element for images, `linkURL` for links, see [default elements |#Default Elements]. Each element has its **default handler**, which is implemented in the corresponding module and handles standard processing.
+To know where to hook in, you only need to know the three stages the text goes through:
 
-When you write `[* image.jpg *]` in text, the parser finds this syntax, creates a `Texy\Image` object with data about the image and calls all handlers registered for the `image` element. If there is no custom handler, only the default handler from `ImageModule` is called, which creates an HTML `<img>` tag.
+1. **Parsing.** Markdown or Texy syntax parses the text into a document tree. Every element of the text (a paragraph, a heading, a link or an image) is an object in it, called a node.
+2. **Transformations of the document.** Texy fills in and adjusts the tree: it resolves where reference links point, repairs the HTML and applies typography. This is where you can add a transformation of your own, called a **pass**.
+3. **Rendering.** The tree is turned into HTML. You can change how a particular node is rendered with your own **renderer**.
 
-You register a handler by calling the `addHandler()` method:
-
-```php
-$texy->addHandler('image', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Image $image,
-	?Texy\Link $link,
-) {
-	// your logic here
-});
-```
-
-The first parameter is the element name, the second is a callback function. The callback always receives a `Texy\HandlerInvocation` object as the first parameter, followed by parameters specific to the given element.
-
-.[note]
-A detailed explanation of all handler types can be found in the chapter [Architecture and Principles |architecture].
+The difference between them matters. A pass changes **what is in the document**: a different link address, a removed image, counted words. A renderer changes only **how a node looks in HTML**: a different tag, an extra class, a video instead of an image. The whole process is described in detail in [Architecture and Principles |architecture].
 
 
-How Processing Works
-====================
+Different HTML for an Element
+=============================
 
-When Texy needs to process an element, it creates a `HandlerInvocation` object containing all registered handlers for this type of element. **Your handler is called first** and can:
-
-- **Delegate** to the next handler by calling `$invocation->proceed()`
-- **Modify input** by calling `proceed()` with modified parameters
-- **Modify output** by processing the result from `proceed()`
-- **Break the chain** by returning its own result without calling `proceed()`
-
-The `proceed()` method moves processing to the next handler in the chain. If there are no more custom handlers, the default implementation from the module is called. This means your handler has absolute control - it can decide whether the default logic is called at all.
-
-This mechanism is called **chain of responsibility**:
+A renderer is a function that Texy calls for every node of a certain kind and that returns its HTML. On our blog, we want an image with a `youtube:` address to render as a video player:
 
 ```php
-$texy->addHandler('image', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Image $image,
-	?Texy\Link $link,
-) {
-	// 1. Modify input data before processing
-	$image->modifier->title = 'Modified title';
-
-	// 2. Call next handler or default processing
-	$element = $invocation->proceed($image, $link);
-
-	// 3. Modify resulting HTML element
-	$element->attrs['loading'] = 'lazy';
-
-	return $element;
-});
-```
-
-The execution order is from **last registered to first**. If a module registers its default handler during construction and you then register a custom handler, your handler is called first. This allows you to override or wrap the default behavior.
-
-
-Default Elements
-================
-
-Texy provides several predefined elements for which you can register custom handlers. Here is a list of them with the parameters that the handler receives.
-
-
-image
------
-
-Processes images.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Image $image,
-	?Texy\Link $link,
-): Texy\HtmlElement|string|null
-```
-
-The `$image` parameter contains URL, dimensions and modifiers. The `$link` parameter is provided if the image is a link (syntax `[* img *]:url`).
-
-
-linkReference
--------------
-
-Processes reference links of type `[ref]`.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Link $link,
-	string $content,
-): Texy\HtmlElement|string|null
-```
-
-The `$link` parameter contains the URL and modifiers loaded from the reference definition. The `$content` parameter is the HTML content of the link (already processed by parsing inline syntax).
-
-
-linkEmail
----------
-
-Processes automatically recognized email addresses in text.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Link $link,
-): Texy\HtmlElement|string|null
-```
-
-The `$link` parameter contains the email address in the `URL` property.
-
-
-linkURL
--------
-
-Processes automatically recognized URLs in text.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Link $link,
-): Texy\HtmlElement|string|null
-```
-
-The `$link` parameter contains the found URL.
-
-
-phrase
-------
-
-Processes inline formatting.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	string $phrase,
-	string $content,
-	Texy\Modifier $modifier,
-	?Texy\Link $link,
-): Texy\HtmlElement|string|null
-```
-
-The `$phrase` parameter is the syntax name like `phrase/strong` or `phrase/em`. The `$content` parameter is the text inside the formatting. The `$modifier` parameter contains CSS classes, styles and other modifiers. The `$link` parameter is provided if the formatting has an attached link.
-
-
-newReference
-------------
-
-Called when the parser finds a reference that is not defined.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	string $name,
-): Texy\HtmlElement|string|null
-```
-
-The `$name` parameter is the reference name. The handler can create a link dynamically or return `null` to reject.
-
-
-htmlComment
------------
-
-Processes HTML comments.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	string $content,
-): string
-```
-
-The `$content` parameter is the text between `<!--` and `-->`.
-
-
-htmlTag
--------
-
-Processes HTML tags in text.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	Texy\HtmlElement $el,
-	bool $isStart,
-	?bool $forceEmpty,
-): Texy\HtmlElement|string|null
-```
-
-The `$el` parameter is an element with name and attributes. The `$isStart` parameter determines whether it is an opening tag. The `$forceEmpty` parameter forces an empty element.
-
-
-script
-------
-
-Processes scripts `{{command: args}}`.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	string $command,
-	array $args,
-	?string $raw,
-): Texy\HtmlElement|string|null
-```
-
-The `$command` parameter is the command name. The `$args` parameter is an array of arguments. The `$raw` parameter is the original unparsed argument string.
-
-
-figure
-------
-
-Processes images with captions.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Image $image,
-	?Texy\Link $link,
-	string $content,
-	Texy\Modifier $modifier,
-): Texy\HtmlElement|null
-```
-
-The `$content` parameter is the caption text below the image.
-
-
-heading
--------
-
-Processes headings.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	int $level,
-	string $content,
-	Texy\Modifier $modifier,
-	bool $isSurrounded,
-): Texy\HtmlElement
-```
-
-The `$level` parameter is the heading level (0-6). The `$content` parameter is the heading text. The `$isSurrounded` parameter determines whether it is a delimited heading (`###`) or underlined.
-
-
-horizline
----------
-
-Processes horizontal lines.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	string $type,
-	Texy\Modifier $modifier,
-): Texy\HtmlElement
-```
-
-The `$type` parameter is the string of characters used for the line (`---` or `***`).
-
-
-block
------
-
-Processes special blocks `/--type` to `\--`.
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	string $blocktype,
-	string $content,
-	?string $param,
-	Texy\Modifier $modifier,
-): Texy\HtmlElement|string|null
-```
-
-The `$blocktype` parameter is the block type with the `block/` prefix, e.g. `block/code` or `block/html`. The `$content` parameter is the block content. The `$param` parameter is an optional parameter after the type (e.g. language for code).
-
-
-emoticon
---------
-
-Processes emoticons (smileys).
-
-```php
-function(
-	Texy\HandlerInvocation $invocation,
-	string $emoticon,
-	string $raw,
-): Texy\HtmlElement|string
-```
-
-The `$emoticon` parameter is the recognized emoticon (e.g. `:-)` or `:-(` ). The `$raw` parameter is the original text including any repeating characters (e.g. `:-)))))` ).
-
-.[note]
-Emoticons are **disabled** by default. You can enable them using `$texy->allowed['emoticon'] = true;`
-
-
-Default Events
-==============
-
-Texy provides several predefined events for which you can register handlers. These are called **notification handlers**. Unlike element handlers, these handlers **don't return anything**. They are used for side effects such as logging, collecting statistics, or modifying the already created DOM tree.
-
-
-beforeParse
------------
-
-Called before text parsing begins. Allows you to perform preprocessing or load definitions.
-
-```php
-function(
-	Texy\Texy $texy,
-	string &$text,
-	bool $isSingleLine,
-): void
-```
-
-The `$text` parameter is passed by reference, so you can modify it. The `$isSingleLine` parameter determines whether a single line or the entire document is being parsed.
-
-
-afterParse
-----------
-
-Called after parsing is complete, before converting the DOM tree to HTML. Allows you to modify the created DOM.
-
-```php
-function(
-	Texy\Texy $texy,
-	Texy\HtmlElement $DOM,
-	bool $isSingleLine,
-): void
-```
-
-The `$DOM` parameter is the root element of the document, which you can traverse and modify.
-
-
-afterList
----------
-
-Called after a list (numbered or unnumbered) is created.
-
-```php
-function(
-	Texy\BlockParser $parser,
-	Texy\HtmlElement $element,
-	Texy\Modifier $modifier,
-): void
-```
-
-The `$element` parameter is the created `<ul>` or `<ol>` element. The `$modifier` parameter contains modifiers applied to the entire list.
-
-
-afterDefinitionList
--------------------
-
-Called after a definition list is created.
-
-```php
-function(
-	Texy\BlockParser $parser,
-	Texy\HtmlElement $element,
-	Texy\Modifier $modifier,
-): void
-```
-
-The `$element` parameter is the created `<dl>` element.
-
-
-afterTable
-----------
-
-Called after a table is created.
-
-```php
-function(
-	Texy\BlockParser $parser,
-	Texy\HtmlElement $element,
-	Texy\Modifier $modifier,
-): void
-```
-
-The `$element` parameter is the created `<table>` element.
-
-
-afterBlockquote
----------------
-
-Called after a blockquote is created.
-
-```php
-function(
-	Texy\BlockParser $parser,
-	Texy\HtmlElement $element,
-	Texy\Modifier $modifier,
-): void
-```
-
-The `$element` parameter is the created `<blockquote>` element.
-
-
-Basic Usage
-===========
-
-The simplest element handler just delegates to the default processing:
-
-```php
-$texy->addHandler('image', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Image $image,
-	?Texy\Link $link,
-) {
-	return $invocation->proceed();
-});
-```
-
-This handler doesn't change anything, but shows the basic skeleton. It passes all parameters forward and returns the result.
-
-
-Modifying Input Data
---------------------
-
-A handler can modify data before processing:
-
-```php
-$texy->addHandler('image', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Image $image,
-	?Texy\Link $link,
-) {
-	// add default dimensions if not specified
-	$image->width ??= 800;
-	$image->height ??= 600;
-	return $invocation->proceed();
-});
-```
-
-Changes made to `$image` or `$link` objects will be reflected in further processing, including the default handler.
-
-
-Modifying Output Element
-------------------------
-
-A handler can modify the HTML element returned from `proceed()`:
-
-```php
-$texy->addHandler('image', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Image $image,
-	?Texy\Link $link,
-) {
-	$element = $invocation->proceed();
-
-	if ($element) {
-		// add lazy loading
-		$element->attrs['loading'] = 'lazy';
-
-		// add CSS class
-		$element->attrs['class'][] = 'responsive';
+use Texy\Nodes\ImageNode;
+use Texy\Output\Html;
+
+$texy = new Texy\Texy;
+$markdown = new Texy\Markdown\Markdown(htmlOutput: $texy->htmlOutput);
+
+$texy->htmlOutput->addRenderer(function (ImageNode $node, Html\Renderer $renderer, ?Closure $previous) {
+	if (!str_starts_with($node->url ?? '', 'youtube:')) {
+		return null; // Texy renders other images as usual
 	}
-
-	return $element;
+	return new Html\Element('iframe', [
+		'src' => 'https://www.youtube.com/embed/' . substr($node->url, 8),
+		'width' => $node->width ?: 640,
+		'height' => $node->height ?: 360,
+		'allowfullscreen' => true,
+	]);
 });
+
+$html = $markdown->toHtml('![Video about drying](youtube:dQw4w9WgXcQ)');
 ```
 
+```html
+<div><iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ" width="640"
+height="360" allowfullscreen></iframe></div>
+```
 
-Conditional Processing
-----------------------
+A renderer belongs to the HTML output settings, `htmlOutput`. Here Markdown shares them with `$texy`, as recommended in [Configuration |configuration], so the renderer applies to both languages: in Texy syntax it renders `[* youtube:dQw4w9WgXcQ *]` the same way.
 
-A handler can process only certain cases and delegate others:
+Texy tells which nodes a renderer handles from the type of its first parameter, here `ImageNode`. The function receives three parameters:
+
+- `$node` is the node to be rendered. Its properties, such as `$node->url` or `$node->width`, are listed in the [node overview |#Node Overview].
+- `$renderer` is the object currently rendering the whole document. It comes in handy when you wrap the content of a node in your own tag: `$renderer->renderNodes($node->content->children)` renders it, and you put the result into the `children` property of your `Html\Element`.
+- `$previous` is the renderer that would render the node if yours were not there. Usually it is Texy's default renderer.
+
+You can return:
+
+- `Html\Element`, an HTML tag with attributes in an array, which Texy outputs
+- `Html\Raw`, a ready-made piece of HTML, which Texy outputs unchanged
+- a string, plain text, which Texy escapes
+- `null`, when you don't want to handle the node and `$previous` should render it. For a node of a [custom syntax |custom-syntax#Custom Node] that has no other renderer, `$previous` is `null` as well, and returning `null` throws an exception.
+
+
+Adjusting the Default Result
+----------------------------
+
+Often you don't want to render the whole node yourself, only to adjust what Texy would produce. So you call `$previous($node)` and modify the result. This is how every heading of an article gets a CSS class:
 
 ```php
-$texy->addHandler('image', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Image $image,
-	?Texy\Link $link,
-) {
-	// special processing for YouTube videos
-	if (str_starts_with($image->URL, 'youtube:')) {
-		$id = substr($image->URL, 8);
-		$iframe = sprintf(
-			'<iframe src="https://youtube.com/embed/%s"></iframe>',
-			htmlspecialchars($id)
-		);
-		return $invocation->getTexy()
-			->protect($iframe, Texy\Texy::CONTENT_BLOCK);
-	}
+use Texy\Nodes\HeadingNode;
 
-	// process other images normally
-	return $invocation->proceed();
-});
-```
-
-
-Interrupting Processing
------------------------
-
-A handler can refuse processing by returning `null`:
-
-```php
-$texy->addHandler('image', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Image $image,
-	?Texy\Link $link,
-) {
-	// disallow external images
-	if (str_contains($image->URL, '://')) {
-		return null;
-	}
-
-	return $invocation->proceed();
-});
-```
-
-
-Practical Examples
-==================
-
-The following examples show real use cases for element handlers.
-
-
-YouTube Embed
--------------
-
-Converting special syntax to embedded video:
-
-```php
-$texy->addHandler('image', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Image $image,
-	?Texy\Link $link,
-) {
-	if (str_starts_with($image->URL, 'youtube:')) {
-		$id = substr($image->URL, 8);
-		$width = $image->width ?: 560;
-		$height = $image->height ?: 315;
-
-		$iframe = sprintf(
-			'<iframe width="%d" height="%d" '
-			. 'src="https://youtube.com/embed/%s" '
-			. 'frameborder="0" allowfullscreen></iframe>',
-			$width, $height, htmlspecialchars($id)
-		);
-
-		$texy = $invocation->getTexy();
-		return $texy->protect($iframe, $texy::CONTENT_BLOCK);
-	}
-
-	return $invocation->proceed();
-});
-```
-
-Usage in text:
-
-```texy
-[* youtube:dQw4w9WgXcQ 640x360 *]
-```
-
-
-Image Gallery
--------------
-
-Wrapping images in a special div for lightbox:
-
-```php
-$texy->addHandler('image', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Image $image,
-	?Texy\Link $link,
-) {
-	$element = $invocation->proceed();
-
-	// if image has 'gallery' class
-	if (isset($image->modifier->classes['gallery'])) {
-		// wrap in div with lightbox attributes
-		$wrapper = new Texy\HtmlElement('div');
-		$wrapper->attrs['class'][] = 'lightbox-item';
-		$wrapper->attrs['data-src'] = $image->URL;
-		$wrapper->add($element);
-
-		return $wrapper;
-	}
-
-	return $element;
-});
-```
-
-Usage:
-
-```texy
-[* image.jpg .[gallery] *]
-```
-
-
-Link Validation
----------------
-
-Checking whether links found in text lead to allowed domains:
-
-```php
-$allowedDomains = ['example.com', 'trusted.org'];
-
-$texy->addHandler('linkURL', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Link $link,
-) use ($allowedDomains) {
-	$host = parse_url($link->URL, PHP_URL_HOST);
-
-	// if domain is not in whitelist, disallow link
-	if ($host && !in_array($host, $allowedDomains, true)) {
-		return null;
-	}
-
-	return $invocation->proceed();
-});
-```
-
-
-Automatic rel="nofollow"
-------------------------
-
-Adding `nofollow` to all external links found in text:
-
-```php
-$texy->addHandler('linkURL', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Link $link,
-) {
-	$element = $invocation->proceed();
-
-	// if link contains :// (i.e. is external)
-	if (str_contains($link->URL, '://')) {
-		$element->attrs['rel'] = 'nofollow';
-	}
-
-	return $element;
-});
-```
-
-
-Syntax Highlighting
--------------------
-
-Integrating a syntax highlighting library:
-
-```php
-$texy->addHandler('block', function(
-	Texy\HandlerInvocation $invocation,
-	string $blocktype,
-	string $content,
-	?string $param,
-	Texy\Modifier $modifier,
-) {
-	// process only 'code' type blocks
-	if ($blocktype !== 'block/code') {
-		return $invocation->proceed();
-	}
-
-	// apply syntax highlighting
-	$highlighter = new MyHighlighter();
-	$highlighted = $highlighter->highlight($content, $param);
-
-	$el = new Texy\HtmlElement('pre');
-	$modifier->decorate($invocation->getTexy(), $el);
-	$el->attrs['class'][] = 'language-' . $param;
-
-	$code = new Texy\HtmlElement('code');
-	$code->add($highlighted);
-	$el->add($code);
-
+$texy->htmlOutput->addRenderer(function (HeadingNode $node, Html\Renderer $renderer, Closure $previous) {
+	$el = $previous($node);
+	$el->addClass('article-heading');
 	return $el;
 });
 ```
 
+```html
+<h1 class="article-heading">How We Dried Plums</h1>
 
-Lazy Loading
-------------
+<h2 class="article-heading">The Harvest</h2>
+```
 
-Iterating through all images and adding lazy loading:
+Renderers for the same kind of node form a chain. The one registered last is called first, and its `$previous` is the one registered before it, all the way down to Texy's default renderer. For built-in nodes, `$previous` is therefore never `null`, and you can write the parameter without the question mark, as here.
+
+
+Highlighting Code
+-----------------
+
+Code blocks are `CodeBlockNode` nodes, with the code in `$node->code` and the language in `$node->language`. PHP code can be highlighted by the built-in function `highlight_string()`, which returns finished HTML, so we return it as `Html\Raw`:
 
 ```php
-$texy->addHandler('afterParse', function(
-	Texy\Texy $texy,
-	Texy\HtmlElement $DOM,
-	bool $isSingleLine,
-) {
-	foreach ($DOM->getIterator() as $child) {
-		if ($child instanceof Texy\HtmlElement
-			&& $child->getName() === 'img'
-		) {
-			$child->attrs['loading'] = 'lazy';
+use Texy\Nodes\CodeBlockNode;
+
+$texy->htmlOutput->addRenderer(function (CodeBlockNode $node, Html\Renderer $renderer, ?Closure $previous) {
+	if ($node->language !== 'php') {
+		return null;
+	}
+	return new Html\Raw(highlight_string($node->code, return: true));
+});
+```
+
+This highlights a <code>&#96;&#96;&#96;php</code> block in Markdown as well as in Texy syntax, where it can also be written as `/--code php`. Blocks in other languages are rendered by Texy as usual, as `<pre class="language-xxx"><code>`, and the language class is handy for highlighting in the browser, too. For other languages, you can plug in any code highlighting library the same way.
+
+.[note]
+A renderer must not change the node it receives: the same document can be rendered several times and must give the same HTML every time. When you need a modified copy, clone the node; `clone $node` copies everything inside it as well.
+
+
+Modifying the Document
+======================
+
+A pass is a function that receives the whole document after parsing and may change it in any way. The change then applies to everything produced from the document.
+
+The blog has moved, and old articles link to its pages using the absolute address `http://my-blog.com/…`. A pass turns them into site-relative addresses:
+
+```php
+use Texy\Nodes;
+
+$fixLinks = function (Nodes\DocumentNode $document): void {
+	foreach ($document->find(Nodes\LinkNode::class) as $link) {
+		if ($link->url !== null && str_starts_with($link->url, 'http://my-blog.com/')) {
+			$link->url = substr($link->url, strlen('http://my-blog.com'));
 		}
 	}
-});
+};
+
+$markdown->addPass($fixLinks);  // for articles in Markdown
+$texy->addPass($fixLinks);      // for articles in Texy syntax
 ```
 
+```html
+<p>See the <a href="/recipe">recipe</a> and <a
+href="https://example.com">elsewhere</a>.</p>
+```
 
-Logging Used Elements
----------------------
+`find()` returns all nodes of the given kind in the order they appear in the text. As the second parameter, you can pass a function that decides for each node found whether you want it, for example `$document->find(Nodes\LinkNode::class, fn($link) => $link->url === null)`. `findFirst()` returns only the first one found, or `null`. Every node has both methods, so you can also search inside a single paragraph.
 
-Collecting statistics about used elements in the document:
+Unlike renderers, a pass is registered with the language: on `$markdown` for Markdown, on `$texy` for Texy syntax. A pass does not edit the source text; the file with the article stays unchanged. To rewrite the source text as well, see the [Source Text Tools |source-tools] page.
+
+
+Replacing and Removing Nodes
+----------------------------
+
+When you need to replace a node with another one or remove it, walk the tree with the `traverse()` method. We don't want images in blog comments, but we do want readers to know what the author put there. The pass replaces every image with text containing its description:
 
 ```php
-$stats = [];
-
-$texy->addHandler('beforeParse', function(
-	Texy\Texy $texy,
-	string &$text,
-	bool $isSingleLine,
-) use (&$stats) {
-	$stats = ['images' => 0, 'links' => 0, 'headings' => 0];
-});
-
-$texy->addHandler('image', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Image $image,
-	?Texy\Link $link,
-) use (&$stats) {
-	$stats['images']++;
-	return $invocation->proceed();
-});
-
-$texy->addHandler('linkURL', function(
-	Texy\HandlerInvocation $invocation,
-	Texy\Link $link,
-) use (&$stats) {
-	$stats['links']++;
-	return $invocation->proceed();
-});
-
-$texy->addHandler('heading', function(
-	Texy\HandlerInvocation $invocation,
-	int $level,
-	string $content,
-	Texy\Modifier $modifier,
-	bool $isSurrounded,
-) use (&$stats) {
-	$stats['headings']++;
-	return $invocation->proceed();
+$comments = new Texy\Markdown\Markdown;
+$comments->addPass(function (Nodes\DocumentNode $document): void {
+	$document->traverse(fn(Texy\Node $node) => $node instanceof Nodes\ImageNode
+		? new Nodes\TextNode('[image: ' . $node->alt . ']')
+		: null);
 });
 ```
 
-
-Helper Classes
-==============
-
-When working with handlers, you will work with several important classes. Here is an overview with their most important properties.
-
-
-Texy\Image
-----------
-
-Represents an image with its parameters:
-
-```php
-$image->URL;           // ?string - path to image
-$image->linkedURL;     // ?string - link URL (if image is a link)
-$image->width;         // ?int - width in pixels
-$image->height;        // ?int - height in pixels
-$image->asMax;         // bool - whether dimensions are maximum
-$image->modifier;      // Modifier - CSS classes, styles, attributes
-$image->name;          // ?string - reference name
+```html
+<p>Take a look: [image: my dryer] great.</p>
 ```
 
+The function passed to `traverse()` receives each node in turn. When it returns a different node, that node replaces the original; when it returns `null`, the node is left alone. It can also return one of the values of the `Texy\TraverseAction` enum: `Remove` removes the node, `SkipChildren` skips its contents and `Stop` ends the walk. Only a node in a list of siblings can be removed, such as a paragraph in the document or a node in the text of a paragraph. A node in a fixed place, such as the `$content` of a paragraph, cannot be removed, and `Remove` throws an exception.
 
-Texy\Link
----------
-
-Represents a link with its parameters:
-
-```php
-$link->URL;        // ?string - target URL
-$link->raw;        // string - original URL (before normalization)
-$link->modifier;   // Modifier - CSS classes, styles, attributes
-$link->type;       // int - link type (COMMON, BRACKET, IMAGE)
-$link->label;      // ?string - link text (for references)
-$link->name;       // ?string - reference name
-```
-
-Constants for link type:
-
-```php
-Texy\Link::COMMON;   // common link
-Texy\Link::BRACKET;  // reference link [ref]
-Texy\Link::IMAGE;    // link from image [* img *]
-```
+As the second parameter of `traverse()`, you can pass a function that Texy calls for each node only after it has walked through its contents. It can return the same values.
 
 
-Texy\HtmlElement
+When a Pass Runs
 ----------------
 
-Represents an HTML element with its attributes and content:
+Passes run after Texy's built-in transformations and before typography, so any text you insert still gets typeset. When you need a different moment, pass a second parameter:
 
 ```php
-$el = new Texy\HtmlElement('div');
-
-// working with element name
-$el->getName();          // returns 'div'
-$el->setName('section'); // changes to 'section'
-
-// working with attributes
-$el->attrs['id'] = 'main';
-$el->attrs['class'][] = 'container';
-$el->attrs['style']['color'] = 'red';
-
-// working with content
-$el->setText('text');              // sets text content
-$el->getText();                    // returns text content
-$el->add($child);                  // adds child
-$el->insert(0, $child);            // inserts child at position
-
-// parsing content
-$el->parseLine($texy, $text);      // parses inline text
-$el->parseBlock($texy, $text);     // parses block text
-
-// conversion to HTML
-$el->toString($texy);              // internal representation
-$el->toHtml($texy);                // final HTML
+$texy->addPass($pass, Texy\Stage::Finalize);
 ```
 
+- `Stage::Transform`, the default, after the built-in transformations and before typography
+- `Stage::Finalize` after typography, when you want to see the final text
+- `Stage::Syntax` right during parsing, for tools that work with the source text, see [Source Text Tools |source-tools]
 
-Texy\Modifier
--------------
+At the default stage, headings already have their levels and ids computed, and the HTML has been checked against the allowed tags. A heading inserted by a pass therefore gets no id. When you need to add headings to the document, convert the text step by step as shown in [Configuration |configuration#Headings], and insert the headings after `parse()` and before `transform()`.
 
-Represents modifiers for CSS classes, styles and attributes:
+
+Directives
+==========
+
+The construct `{{name: value}}` in Texy syntax is a directive. On its own it does nothing; you give it its meaning. On our blog, we want `{{author: jane}}` to create a link to the author's profile:
 
 ```php
-$mod->id;          // ?string - HTML id
-$mod->classes;     // array - array of CSS classes
-$mod->styles;      // array - array of CSS styles
-$mod->attrs;       // array - HTML attributes
-$mod->hAlign;      // ?string - horizontal alignment (left, right, center, justify)
-$mod->vAlign;      // ?string - vertical alignment (top, middle, bottom)
-$mod->title;       // ?string - title attribute or alt for images
-
-// applying modifier to element
-$mod->decorate($texy, $element);
+$texy->config->directiveHandler = fn(Nodes\DirectiveNode $directive) => match (strtolower($directive->name)) {
+	'author' => new Nodes\LinkNode(
+		url: '/user/' . $directive->value,
+		content: Nodes\ContentNode::fromText('@' . $directive->value),
+	),
+	default => $directive,
+};
 ```
 
-{{maintitle: Texy Element Handlers: Change How Images and Links Work}}
-{{description: Change how existing Texy elements behave, such as how images, links or formatting are processed, using element handlers, events and helper classes.}}
+```texy
+This article was written by {{author: jane}}.
+```
+
+```html
+<p>This article was written by <a href="/user/jane">@jane</a>.</p>
+```
+
+There is one function for all directives, and Texy calls it for each of them except `{{texy: …}}`. It receives the directive node: the name is in `$directive->name`, the value after the colon in `$directive->value` and the comma-separated arguments in the `$directive->args` array. The node it returns is inserted into the document in place of the directive. When it returns the directive itself, as in the `default` branch here, the directive stays in the text exactly as the author wrote it. When it returns anything else, such as `null`, the directive is removed.
+
+Without the function, all directives stay in the text. To find out about those that nobody handles, for example because of the author's typo, note them down in the function:
+
+```php
+$unknown = [];
+$texy->config->directiveHandler = function (Nodes\DirectiveNode $directive) use (&$unknown) {
+	if (strtolower($directive->name) === 'author') {
+		return new Nodes\LinkNode(
+			url: '/user/' . $directive->value,
+			content: Nodes\ContentNode::fromText('@' . $directive->value),
+		);
+	}
+	$unknown[] = $directive->name;  // note down the names of unknown directives
+	return $directive;              // the directive stays in the text
+};
+```
+
+Directives run as the very first transformation of the document. That is why they can also change the settings used to process the rest of the document, for example the heading level in `$texy->config->headingTop`. Such a change, however, belongs to the `$texy` object, not to the document, and it stays in effect for later conversions too. If your directives make such changes, convert each document with its own `Texy\Texy` object.
+
+
+Which Approach to Choose
+========================
+
+- **Only the look of the HTML changes** (a different tag, a class, a video instead of an image): a renderer.
+- **The content of the document changes** (an address, a removed element, collected data): a pass. It then applies to every output, plain text included.
+- **The author writes something and you handle it** in Texy syntax: a directive.
+- **The author writes a completely new syntax**, such as `@@jane`: [custom syntax |custom-syntax].
+
+
+Node Overview
+=============
+
+Nodes live in the `Texy\Nodes` namespace. Markdown and Texy syntax create the same ones, so a renderer or a pass works for both languages.
+
+|---
+| Node | Element | Important properties
+|---
+| `DocumentNode` | the whole document | `$content`, `$meta`
+| `ParagraphNode` | paragraph | `$content`, `$modifier`
+| `HeadingNode` | heading | `$level`, `$id`, `$content`, `getTitle()`
+| `ListNode`, `ListItemNode` | list and its item | `$items`, `$type`, `$start`; item `$content`, `$checked` in a task list
+| `DefinitionListNode` | definition list | `$items`
+| `TableNode`, `TableRowNode`, `TableCellNode` | table, row, cell | table `$rows`, `$caption`; cell `$content`, `$colspan`, `$rowspan`, `$header`
+| `BlockQuoteNode` | blockquote | `$content`
+| `CodeBlockNode` | code block | `$code`, `$language`
+| `PreformattedNode` | preformatted text, a `/--` block without a type | `$content`
+| `HtmlBlockNode` | HTML block, in Markdown and in Texy syntax (`/--html`) | `$content`
+| `TextBlockNode`, `CommentNode`, `TexySourceNode` | `/--text`, `/--comment` and `/--texysource` blocks |
+| `HorizontalRuleNode` | horizontal rule | `$type`
+| `DivNode` | `/--div` block | `$content`, `$modifier`
+| `UnknownDelimitedNode` | a `/--` block with a type nobody handles, kept whole, exactly as written | `$code`, `$type`
+| `FigureNode` | an image with a caption, or an image alone on a line | `$image` (`ImageNode`, or `LinkNode` when the image is a link), `$caption`, `$float`
+| `TextNode` | text | `$text`
+| `PhraseNode` | emphasized text | `$type` (the `PhraseType` enum, e.g. `PhraseType::Strong`, `PhraseType::Emphasis`), `$content`
+| `AnnotationNode` | text with an explanation, rendered as `<abbr title>`; no built-in syntax creates it | `$text`, `$annotation`
+| `InlineCodeNode` | inline code | `$code`
+| `LinkNode` | link | `$url`, `$content`
+| `UrlNode`, `EmailNode` | a URL and an email address written directly in Texy syntax |
+| `ImageNode` | image | `$url`, `$alt` (description), `$width`, `$height`, `$float`
+| `LineBreakNode`, `SoftBreakNode` | a line break, and in Markdown an ordinary line end within a paragraph |
+| `HtmlTagNode`, `HtmlElementNode`, `HtmlCommentNode` | an HTML tag and comment written in the text | `$name`, `$attributes`
+| `RawTextNode` | processing instructions and declarations in HTML within Markdown, shown as text | `$text`
+| `DirectiveNode` | `{{…}}` directive | `$name`, `$value`, `$args`
+| `EmoticonNode` | emoticon |
+
+A node with `$modifier` carries the classes, ID, styles and title from a [modifier |syntax#Modifiers] in a `Texy\Modifier` object: `$classes`, `$id`, `$styles`, `$attrs`, `$title`.
+
+A node that has no renderer is not reported as an error in HTML or plain text; Texy renders only its content. Thanks to this, a document can always be rendered into these outputs, even when it contains a node that only one extension knows about. Printing the document back to source text rejects such a node, as described in [Source Text Tools |source-tools#Replacing a Whole Element].
+
+Coming from Texy 3, where behavior was changed with handlers and events? How to rewrite them as renderers and passes is described in [Upgrading from Texy 3 |upgrading].
+
+{{maintitle: Customizing Elements in Texy: Renderers, Passes and Directives}}
+{{description: Change how Texy renders images, links, headings or code blocks, modify the document before rendering and handle directives. For Markdown and Texy syntax.}}

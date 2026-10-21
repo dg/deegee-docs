@@ -2,521 +2,236 @@ Adding Custom Syntax
 ********************
 
 .[perex]
-This chapter describes how to add **completely new markup constructs** to Texy that don't exist by default. If you only want to modify the behavior of existing elements (for example, adjust image or link processing), read the chapter [Custom Element Behavior |custom-handlers].
+GitHub extended Markdown with tables and task lists because its users needed them. You can do the same: teach Markdown or Texy syntax `@@jane` mentions, tip boxes or abbreviations that explain themselves. All it takes is a regular expression that recognizes the syntax and a function that turns it into an element of the document.
 
-Imagine you want to automatically create links to user profiles in documentation by writing `@@username`. Or you need special alert blocks like `:::warning`. Texy doesn't recognize these constructs, and you can't create them by modifying existing elements.
-
-Custom syntax allows you to define new markup constructs. You specify what the construct should look like (using a regular expression) and write a function to process it. Texy will then recognize your syntax just like its standard constructs.
+This page is about a completely new syntax. If you only want to render something Texy already knows in a different way, such as an image or a heading, see [Customizing Elements |custom-handlers].
 
 
-Syntax Registration
-===================
+Mentions in Comments
+====================
 
-Texy provides two methods for registering custom syntax, depending on whether it's an inline or block element.
+On our blog, we want `@@jane` in a comment to become a link to the user's profile:
 
+```
+Thanks, @@jane, I'll give it a try.
+```
 
-Line Syntax
------------
+```html
+<p>Thanks, <a href="/user/jane">@jane</a>, I'll give it a try.</p>
+```
 
-Line syntax is used for inline constructs within text lines. You register it using the `registerLinePattern()` method:
+How much code does it take? A single call:
 
 ```php
-$texy->registerLinePattern(
-	callable $handler,
-	string $pattern,
-	string $name,
-	?string $againTest = null,
-);
+use Texy\Nodes;
+use Texy\Parsing\ParseContext;
+
+$mention = function (ParseContext $context, array $matches, array $offsets): Nodes\LinkNode {
+	$name = $matches[1];
+	return new Nodes\LinkNode(
+		url: '/user/' . $name,
+		content: Nodes\ContentNode::fromText('@' . $name),
+		range: new Texy\Range($offsets[0], strlen($matches[0])),
+	);
+};
+
+$comments = new Texy\Markdown\Markdown;
+$comments->addInlineSyntax('blog/mention', '~@@([a-z0-9_]+)~i', $mention);
+$html = $comments->toHtml($comment);  // $comment is the text of the comment
 ```
 
-**The `$handler` parameter** is a callback function that gets called when the syntax is found. It can be a function name, anonymous function, or array `[$object, 'method']`.
+`addInlineSyntax()` takes three things:
 
-**The `$pattern` parameter** is a regular expression (PCRE) that defines what your syntax looks like in the text. The pattern **should not be anchored** to the start of a line (`^`), since it's searched for anywhere in the text. Use capturing groups to capture the data you need to process.
+- the **name** of the syntax, here `blog/mention`. You can use it to turn the syntax off (`$comments->allowedSyntax['blog/mention'] = false`). A prefix like `blog/` ensures the name never clashes with a syntax added by a future version of Texy.
+- a **regular expression** that recognizes the syntax in the text. Texy adds only the `u` flag for UTF-8 to it, so it behaves exactly as it does when you try it in any regular expression tester.
+- a **function** that turns the matched text into a document node.
 
-**The `$name` parameter** is a unique syntax name. It's used in the `$texy->allowed` array for enabling/disabling and passed to the handler for identification. We recommend using a prefix style like `custom/username` or `myapp/profile`.
+The function receives the matched text and its regular expression groups in `$matches` (`$matches[1]` is the name), and their positions in the text in `$offsets`. It returns a node, here a link (`LinkNode`) whose text `@jane` is created by `ContentNode::fromText()`. From the positions we build a `Texy\Range`, the range of text the node came from. The HTML does not depend on it, but tools that work with the source text use it to find where the mention sits in the text.
 
-**The `$againTest` parameter** is an optional regex for optimization. If the main pattern fails to match at a position, Texy uses `$againTest` to decide whether it's worth searching for the pattern again further in the text; when `$againTest` no longer matches anywhere ahead, the pattern is dropped from the search. This significantly speeds up processing if you have a complex pattern that's rarely used.
+As its fourth parameter, the function receives the name of the syntax, so one function can handle several syntaxes. A group that did not participate in the match is `null` in both `$matches` and `$offsets`.
 
-Registration example:
+Because we return a link, a node Texy already knows, we don't have to worry about how it gets rendered. It renders like any other link, in HTML as well as in plain text.
+
+The syntax works exactly the same way in Texy syntax; you just register it on `$texy`:
 
 ```php
-$texy->registerLinePattern(
-	'usernameHandler',
-	'#@@([a-z0-9_]+)#i',
-	'custom/username',
-);
+$texy = new Texy\Texy;
+$texy->addInlineSyntax('blog/mention', '~@@([a-z0-9_]+)~i', $mention);
 ```
 
+Register the syntax before you start converting text.
 
-Block Syntax
-------------
 
-Block syntax is used for multi-line block constructs. You register it using the `registerBlockPattern()` method:
+Tip Boxes
+=========
 
-```php
-$texy->registerBlockPattern(
-	callable $handler,
-	string $pattern,
-	string $name,
-);
+A mention sits inside a line. A syntax that takes up whole lines is registered as a block syntax. In our articles, we want boxes with a tip or a warning:
+
 ```
-
-The `$handler` and `$name` parameters have the same meaning as for line syntax.
-
-**The `$pattern` parameter** is a regular expression that **must be anchored** to the start of a line (`^`) and often to the end (`$`) as well. BlockParser automatically adds the `m` (multiline) modifier, so don't add it to the pattern (you still write the `^` anchor yourself). The pattern should match the entire block or at least its beginning.
-
-Registration example:
-
-```php
-$texy->registerBlockPattern(
-	'alertHandler',
-	'#^:::(warning|info|danger)\n(.+)$#s',
-	'custom/alert',
-);
-```
-
-
-Syntax Handler
-==============
-
-A syntax handler is a function called by the parser when it finds an occurrence of your syntax in the text. Its job is to process the found data and return an HTML element or string.
-
-A detailed explanation of the syntax handler's role in Texy's architecture can be found in the chapter [Architecture and Principles |architecture#syntax-handler].
-
-
-For Line Syntax
----------------
-
-Syntax handler signature for line syntax:
-
-```php
-function(
-	Texy\LineParser $parser,
-	array $matches,
-	string $name,
-): Texy\HtmlElement|string|null
-```
-
-**The `$parser` parameter** provides access to the parser and Texy object. You'll most often use `$parser->getTexy()` to get the Texy instance.
-
-**The `$matches` parameter** contains the regex match results. `$matches[0]` is the entire matched string, `$matches[1]`, `$matches[2]` etc. are the capturing groups from your pattern.
-
-**The `$name` parameter** is the syntax name you specified during registration. Useful if one handler processes multiple syntaxes.
-
-**The return value** can be `Texy\HtmlElement` for structured HTML output, `string` for direct HTML code (which you must protect), or `null` to refuse processing.
-
-The handler can set `$parser->again = true` if it wants the content of the created element to be parsed again to find nested syntaxes.
-
-
-For Block Syntax
-----------------
-
-Syntax handler signature for block syntax:
-
-```php
-function(
-	Texy\BlockParser $parser,
-	array $matches,
-	string $name,
-): Texy\HtmlElement|string|null
-```
-
-The parameters have the same meaning as for line syntax, except you receive `Texy\BlockParser` instead of `LineParser`.
-
-BlockParser provides methods for working with multi-line structures:
-
-- **`$parser->next($pattern, &$matches)`** - matches the next line against the pattern and returns true/false
-- **`$parser->moveBackward($lines)`** - moves back the specified number of lines
-- **`$parser->isIndented()`** - returns true if the current block is indented
-
-
-LineParser API
-==============
-
-When working with line syntax, you have several useful properties and methods available.
-
-**The `$again` property** controls whether the currently processed syntax should be searched for again at the same position after processing. The default value is `false`. Set to `true` if you're creating an element with content that may contain other syntaxes:
-
-```php
-function(
-	Texy\LineParser $parser,
-	array $matches,
-	string $name,
-): Texy\HtmlElement
-{
-	$el = new Texy\HtmlElement('span');
-	$el->setText($matches[1]);
-
-	// content may contain additional formatting
-	$parser->again = true;
-
-	return $el;
-}
-```
-
-**The `getTexy()` method** returns the Texy object instance, which you need for working with `protect()` or accessing configuration.
-
-
-BlockParser API
-===============
-
-When working with block syntax, you have methods available for working with multi-line structures.
-
-**The `next($pattern, &$matches)` method** tries to match the next line in the text against the specified pattern. If successful, it fills `$matches` with the result and moves the internal position past this line. Returns `true` on success, `false` on failure:
-
-```php
-while ($parser->next('#^\-\s+(.+)$#', $matches)) {
-	// process next list item
-	$item = $matches[1];
-}
-```
-
-**The `moveBackward($lines = 1)` method** moves the internal position back the specified number of lines. Useful when your pattern matched more than the block's start and you want to return to the beginning:
-
-```php
-// pattern matched 3 lines, but we want to read from the first
-$parser->moveBackward(2);
-```
-
-**The `isIndented()` method** returns `true` if the current block is indented (starts with a space or tab). This indicates that it's nested content.
-
-
-Practical Examples
-==================
-
-The following examples demonstrate real use cases for custom syntax.
-
-
-User Profiles
--------------
-
-Automatic creation of profile links by writing `@@username`:
-
-```php
-$texy->registerLinePattern(
-	function(
-		Texy\LineParser $parser,
-		array $matches,
-		string $name,
-	): Texy\HtmlElement
-	{
-		$username = $matches[1];
-
-		$el = new Texy\HtmlElement('a');
-		$el->attrs['href'] = '/user/' . urlencode($username);
-		$el->attrs['class'][] = 'user-profile';
-		$el->setText('@' . $username);
-
-		return $el;
-	},
-	'#@@([a-z0-9_]+)#i',
-	'custom/username'
-);
-```
-
-Usage in text:
-
-```texy
-Check out the profile of @@johndoe or @@jane_smith.
-```
-
-
-Alert Boxes
------------
-
-Special alert blocks with different types:
-
-```php
-$texy->registerBlockPattern(
-	function(
-		Texy\BlockParser $parser,
-		array $matches,
-		string $name,
-	): Texy\HtmlElement
-	{
-		$type = $matches[1];  // warning, info, danger
-		$content = $matches[2];
-
-		$el = new Texy\HtmlElement('div');
-		$el->attrs['class'][] = 'alert';
-		$el->attrs['class'][] = 'alert-' . $type;
-
-		$texy = $parser->getTexy();
-		$el->parseBlock($texy, trim($content));
-
-		return $el;
-	},
-	'#^:::(warning|info|danger)\n(.+?)(?=\n:::|$)#s',
-	'custom/alert'
-);
-```
-
-Usage in text:
-
-```texy
-:::warning
-This is an important warning!
-:::
-
-:::info
-For your information: the update will take place tomorrow.
+:::tip
+Dry them in a **thin** layer and [turn them](https://example.com) regularly.
 :::
 ```
 
-
-Hashtags
---------
-
-Automatic creation of links from hashtags:
+```html
+<div class="box box-tip">
+	<p>Dry them in a <strong>thin</strong> layer and <a
+	href="https://example.com">turn them</a> regularly.</p>
+</div>
+```
 
 ```php
-$texy->registerLinePattern(
-	function(
-		Texy\LineParser $parser,
-		array $matches,
-		string $name,
-	): Texy\HtmlElement
-	{
-		$tag = $matches[1];
+$box = function (ParseContext $context, array $matches, array $offsets): Nodes\DivNode {
+	return new Nodes\DivNode(
+		$context->parseBlock($matches[2], $offsets[2]),
+		new Texy\Modifier(classes: ['box' => true, 'box-' . $matches[1] => true]),
+		new Texy\Range($offsets[0], strlen($matches[0])),
+	);
+};
 
-		$el = new Texy\HtmlElement('a');
-		$el->attrs['href'] = '/tag/' . urlencode($tag);
-		$el->attrs['class'][] = 'hashtag';
-		$el->setText('#' . $tag);
-
-		return $el;
-	},
-	'#\#([a-z0-9_]+)#i',
-	'custom/hashtag',
-	'#\##'  // optimization - search only if # is in text
-);
+$markdown = new Texy\Markdown\Markdown;  // articles
+$markdown->config->locale = 'en';       // typography rules of the articles' language
+$markdown->addBlockSyntax('blog/box', '~^:::(tip|warning)\n(.+?)\n:::$~s', $box);
 ```
 
-Usage:
+A block expression must start with `^`, the start of a line, and Texy adds the `m` flag to it automatically, so that `^` and `$` mean the start and end of a line.
+
+Inside the box, we want to write the same way as anywhere else in the article, with bold text and links. That is why we don't insert the content as text but have it parsed by calling `$context->parseBlock()`. We get its nodes and put them into a `DivNode`, the node for a generic `<div>` block. Its classes come from a `Texy\Modifier`, the same object that a [modifier |syntax#Modifiers] in the text produces. The second parameter of `parseBlock()`, `$offsets[2]`, says where the inner text starts, so that its nodes get correct positions too. For content within a line, there is the analogous `$context->parseInline()`.
+
+We write the box in Markdown, so its content is parsed as Markdown. If you register the same function on `$texy`, the content is parsed as Texy syntax.
+
+
+A New Block Type in Texy Syntax
+-------------------------------
+
+Texy syntax has its own construct for blocks, `/--type … \--`, such as `/--div` or `/--html`. The box fits into it without any regular expression; all you need to do is handle the new type in the `delimitedBlockHandler` function:
+
+```php
+$texy->config->delimitedBlockHandler = fn(ParseContext $context, string $type, string $content, ?string $param, ?Texy\Modifier $modifier, Closure $next) => match ($type) {
+	'tip' => new Nodes\DivNode(
+		$context->parseBlock($content),
+		new Texy\Modifier(classes: ['box' => true, 'box-tip' => true]),
+	),
+	default => $next(),
+};
+```
 
 ```texy
-Article about #php and #webdesign.
+/--tip
+Dry them in a **thin** layer.
+\--
 ```
 
+There is one function for all `/--` blocks, and Texy calls it for each of them, built-in and unknown alike. It receives the type in lowercase (an empty string for a bare `/--`), the content of the block with the common indentation removed, the text written after the type (`/--tip something`) and the modifier of the block. Texy works out the positions by itself. The function passes other types to `$next()`, which returns whatever Texy itself would make of the block. When the function returns `null`, the block stays as text.
 
-Abbreviations
--------------
+In the same way, you can replace a built-in type, such as `code`, with your own node, or handle `/--php` as a code block. A block whose type nobody handles is shown by Texy exactly as written, including the `/--type` and `\--` lines. A built-in type turned off in `$texy->allowedSyntax` never reaches the function; turning off your own types is up to the function.
 
-Automatic expansion of abbreviations with explanation:
+
+Rejecting a Match
+=================
+
+The function doesn't have to accept every match. When it returns `null`, Texy leaves the text alone and gives the other syntaxes a chance. This is useful when the regular expression matches more than you want. Abbreviations we know should explain themselves, while other words in capital letters should stay plain text:
 
 ```php
 $abbreviations = [
-	'HTML' => 'HyperText Markup Language',
 	'CSS' => 'Cascading Style Sheets',
-	'PHP' => 'PHP: Hypertext Preprocessor',
+	'HTML' => 'HyperText Markup Language',
 ];
 
-$texy->registerLinePattern(
-	function(
-		Texy\LineParser $parser,
-		array $matches,
-		string $name
-	) use ($abbreviations): ?Texy\HtmlElement
-	{
-		$abbr = $matches[1];
-
-		if (!isset($abbreviations[$abbr])) {
-			return null;  // unknown abbreviation
-		}
-
-		$el = new Texy\HtmlElement('abbr');
-		$el->attrs['title'] = $abbreviations[$abbr];
-		$el->setText($abbr);
-
-		return $el;
-	},
-	'#\b([A-Z]{2,})\b#',
-	'custom/abbreviation'
-);
+$markdown->addInlineSyntax('blog/abbr', '~\b([A-Z]{2,})\b~', function (ParseContext $context, array $matches, array $offsets) use ($abbreviations): ?Nodes\AnnotationNode {
+	if (!isset($abbreviations[$matches[1]])) {
+		return null; // unknown abbreviation, the text stays as it is
+	}
+	return new Nodes\AnnotationNode(
+		$matches[1],
+		$abbreviations[$matches[1]],
+		new Texy\Range($offsets[0], strlen($matches[0])),
+	);
+});
 ```
 
+```html
+<p>A website in <abbr title="HyperText Markup Language">HTML</abbr> and <abbr
+title="Cascading Style Sheets">CSS</abbr>, but not ABC.</p>
+```
 
-Inline Icons
-------------
+`AnnotationNode` is text with an explanation; Texy renders it as `<abbr>` with the explanation in its title.
 
-Inserting icons using special syntax:
+The function can also return a `Nodes\ContentNode` with several nodes, which are inserted one after another instead of a single node. An empty `ContentNode` consumes the matched text and inserts nothing, which is handy for a syntax that only collects data.
+
+With a block syntax, however, `null` costs more: a rejected block also swallows the places where the same expression would have found another block, and those then stay plain text. So write the conditions for rejecting a block straight into the regular expression. This applies to Markdown and Texy syntax alike.
+
+
+When Syntaxes Overlap
+=====================
+
+Several syntaxes can match the same stretch of text. Texy picks the one that starts first. If several start at the same position in a line, the longer one wins; with the same length, your syntax beats a built-in one, and among yours the one registered earlier wins. For block syntaxes, length does not matter: yours beats a built-in one outright, and among yours the one registered earlier wins. This applies to Markdown and Texy syntax alike. The best defense is an expression that recognizes only what you really want. A mention with two at signs will never be mistaken for an email address.
+
+If your syntax should lose in a particular situation, have the function return `null`, and Texy gives the syntaxes after it a chance.
+
+.[note]
+You can also register a syntax under the name of a built-in syntax (the constants `Texy\Syntax` and `Texy\Markdown\Syntax`) and thereby replace it. The replacement lasts for the whole lifetime of the object.
+
+
+Custom Node
+===========
+
+Most of the time, the nodes Texy knows are enough, and you get their rendering for free. When none fits, you write your own node and a renderer that renders it. Say you want mentions to have their own node in the tree, holding the user's name. We register the syntax just as at the start of the page, only the function returns a new `MentionNode`:
 
 ```php
-$texy->registerLinePattern(
-	function(
-		Texy\LineParser $parser,
-		array $matches,
-		string $name,
-	): Texy\HtmlElement
+use Texy\Output\Html;
+
+class MentionNode extends Nodes\InlineNode
+{
+	public function __construct(
+		public string $name,
+		public Nodes\ContentNode $content,
+		public ?Texy\Range $range = null,
+	) {
+	}
+
+
+	public function &getChildren(): Generator
 	{
-		$icon = $matches[1];
+		yield $this->content;
+	}
+}
 
-		$el = new Texy\HtmlElement('i');
-		$el->attrs['class'][] = 'icon';
-		$el->attrs['class'][] = 'icon-' . $icon;
-		$el->attrs['aria-hidden'] = 'true';
+$comments->addInlineSyntax('blog/mention', '~@@([a-z0-9_]+)~i', fn(ParseContext $context, array $matches, array $offsets) => new MentionNode(
+	$matches[1],
+	Nodes\ContentNode::fromText('@' . $matches[1]),
+	new Texy\Range($offsets[0], strlen($matches[0])),
+));
 
-		return $el;
-	},
-	'#:icon-([a-z-]+):#',
-	'custom/icon'
-);
+$comments->htmlOutput->addRenderer(function (MentionNode $node, Html\Renderer $renderer, ?Closure $previous) {
+	$el = new Html\Element('a', ['href' => '/user/' . $node->name, 'class' => 'mention']);
+	$el->setText('@' . $node->name);
+	return $el;
+});
 ```
 
-Usage:
-
-```texy
-Click the button :icon-download: to download.
+```html
+<p>Thanks, <a href="/user/jane" class="mention">@jane</a>.</p>
 ```
 
-
-Note Block
-----------
-
-Block for footnotes:
-
-```php
-$texy->registerBlockPattern(
-	function(
-		Texy\BlockParser $parser,
-		array $matches,
-		string $name
-	): Texy\HtmlElement
-	{
-		$parser->moveBackward();
-
-		$content = '';
-		while ($parser->next('#^NOTE:\s*(.+)$#', $matches)) {
-			$content .= $matches[1] . "\n";
-		}
-
-		$el = new Texy\HtmlElement('aside');
-		$el->attrs['class'][] = 'note';
-
-		$texy = $parser->getTexy();
-		$el->parseBlock($texy, trim($content));
-
-		return $el;
-	},
-	'#^NOTE:\s*(.+)$#',
-	'custom/note'
-);
-```
-
-Usage:
-
-```texy
-NOTE: This is an important note.
-NOTE: It can be multi-line.
-```
+The `getChildren()` method returns the content of the node. When the HTML or plain-text output has no renderer for the node, it renders just its content, so the plain text will be `Thanks, @jane.`. Markdown itself has no `toText()` method; you get plain text from it by calling `(new Texy\Output\Text\Renderer)->render($document)` on the document after `transform()`. Printing back to source text, such as with `toTexy()`, however, throws an exception for a node without a renderer, as described in [Source Text Tools |source-tools#Replacing a Whole Element]. How to write renderers is described in [Customizing Elements |custom-handlers#Different HTML for an Element].
 
 
-Custom Quotations with Author
------------------------------
+Differences in Markdown
+=======================
 
-Extended syntax for quotations with author attribution:
-
-```php
-$texy->registerBlockPattern(
-	function(
-		Texy\BlockParser $parser,
-		array $matches,
-		string $name,
-	): Texy\HtmlElement
-	{
-		$author = $matches[1];
-		$quote = $matches[2];
-
-		$blockquote = new Texy\HtmlElement('blockquote');
-
-		$texy = $parser->getTexy();
-		$blockquote->parseBlock($texy, trim($quote));
-
-		$cite = new Texy\HtmlElement('cite');
-		$cite->setText($author);
-		$blockquote->add($cite);
-
-		return $blockquote;
-	},
-	'#^QUOTE\[([^\]]+)\]:\n(.+?)(?=\n\n|$)#s',
-	'custom/quote'
-);
-```
-
-Usage:
-
-```texy
-QUOTE[Albert Einstein]:
-Imagination is more important than knowledge,
-because knowledge is limited.
-```
+Markdown parses text in two steps: first the blocks and only then the content of the lines, because a link can refer to a definition that comes later in the text. For custom block syntaxes, this leads to one rule: `$context->parseInline()` in a block function only sets the text aside, and Markdown parses it in the second step. You can put the result into a node, just don't read it as a finished tree inside the function. `$context->parseBlock()` works as usual, as in the box above.
 
 
-Image Gallery
--------------
+Tips
+====
 
-Special block for creating a gallery from multiple images:
+- **Return nodes Texy knows** whenever you can. They render in every output, in HTML as well as in plain text.
+- **Use prefixed names**, such as `blog/mention` or `acme/box`, so they never clash with the built-in ones and can be turned off via `allowedSyntax`.
+- **Fill in the `Range`** from `$offsets`, the whole range the syntax takes up. Source text tools use it to find where the element lies and can, for example, replace it as a whole.
+- **Try combinations.** What happens when you write the syntax inside a link, a blockquote or a code block?
 
-```php
-$texy->registerBlockPattern(
-	function(
-		Texy\BlockParser $parser,
-		array $matches,
-		string $name,
-	): Texy\HtmlElement
-	{
-		$parser->moveBackward();
+Coming from Texy 3, where syntaxes were registered with `registerLinePattern()`? How to convert them is described in [Upgrading from Texy 3 |upgrading].
 
-		$gallery = new Texy\HtmlElement('div');
-		$gallery->attrs['class'][] = 'gallery';
-
-		while ($parser->next('#^\[G\]\s*(.+)$#', $matches)) {
-			$img = new Texy\HtmlElement('img');
-			$img->attrs['src'] = trim($matches[1]);
-			$img->attrs['loading'] = 'lazy';
-			$gallery->add($img);
-		}
-
-		return $gallery;
-	},
-	'#^\[G\]\s*(.+)$#',
-	'custom/gallery'
-);
-```
-
-Usage:
-
-```texy
-[G] image1.jpg
-[G] image2.jpg
-[G] image3.jpg
-```
-
-
-Syntax Collisions
-=================
-
-When registering custom syntax, you must be careful that it doesn't collide with existing Texy syntaxes or other custom syntaxes.
-
-**Registration order matters.** Line syntaxes are searched in the order they were registered. If multiple syntaxes can match at the same position, the one registered earlier wins. Therefore, register more specific syntaxes before more general ones.
-
-**Be specific in patterns.** The more concrete your pattern is, the lower the risk of collision. The pattern `#\#\w+#` also matches `#heading`, which could collide with headings. Better is `#(?<=\s)\#[a-z0-9_]+#i`, which requires a space before the hashtag.
-
-**Test combinations.** Try how your syntax works in combination with existing constructs. What happens when your markup is inside a link? What if it's inside a code block?
-
-**Use prefixed names.** Instead of `username`, use `custom/username` or `myapp/username`. This prevents conflicts if Texy adds syntax with the same name in the future.
-
-
-Best Practices
-==============
-
-**Return `null` on failure.** If the handler determines it can't or doesn't want to process the given match (for example, an unknown abbreviation), return `null`. The parser will then try other syntaxes.
-
-**Use `protect()` for HTML.** If you're returning a raw HTML string instead of `HtmlElement`, you must protect it using `$texy->protect($html, Texy::CONTENT_...)`. Otherwise it will be escaped.
-
-**Set `$parser->again` correctly.** For line syntaxes that create an element with text content that may contain other syntaxes (formatting, links), set `$parser->again = true`.
-
-**Respect `$texy->allowed`.** If you're creating a module with multiple syntaxes, check `$texy->allowed[$name]` before registering the pattern or in the handler before processing.
-
-{{maintitle: Adding Custom Syntax to Texy: LineParser and BlockParser}}
-{{description: Add completely new markup constructs to Texy: register a syntax, write its handler with the LineParser and BlockParser APIs and avoid syntax collisions.}}
+{{maintitle: Custom Syntax in Texy: New Syntaxes for Markdown and Texy}}
+{{description: Teach Markdown or Texy syntax something new, like mentions, tip boxes or abbreviations: a regex that recognizes it and a function that builds the node.}}

@@ -2,721 +2,556 @@ Konfigurace
 ***********
 
 .[perex]
-Kompletní průvodce konfigurací Texy. Naučíte se ovládat všechny moduly, nastavit bezpečnost a přizpůsobit Texy vašim potřebám.
+Kam vedou odkazy a obrázky, jak vypadá výstupní HTML, jaká typografie se použije, co smí návštěvníci v komentářích a které zápisy Markdownu a syntaxe Texy jsou zapnuté. Tady najdete všechna nastavení a jejich výchozí hodnoty.
 
-Texy se konfiguruje pomocí **public properties** hlavní třídy `Texy\Texy` a jejích **modulů**. Každý modul je zodpovědný za zpracování konkrétní části syntaxe (obrázky, odkazy, nadpisy...).
-
-Základní přístup:
+Všechno se nastavuje přes veřejné vlastnosti objektů. Pro blog z [úvodu |@home] je stačí připravit jednou, na jednom místě, a pak s nimi převádět všechny články:
 
 ```php
 $texy = new Texy\Texy;
+$texy->config->headingTop = 2;
+$texy->htmlOutput->imageBaseUrl = '/images/clanky/';
 
-// Konfigurace hlavní třídy
-$texy->allowedTags = Texy\Texy::NONE;
-
-// Konfigurace modulu
-$texy->imageModule->root = '/images/';
+$markdown = Texy\Markdown\Markdown::gfm(
+	config: $texy->config,
+	htmlOutput: $texy->htmlOutput,
+	htmlPolicy: $texy->htmlPolicy,
+);
+$html = $markdown->toHtml($text);  // $text je článek v Markdownu
 ```
 
+Nastavení jsou rozdělená do několika objektů podle toho, čeho se týkají:
 
-Třída Texy\Texy .[#texy-class]
-==============================
+- `$texy->config` určuje, co text znamená: typografii, dělení slov, nadpisy a u syntaxe Texy i to, jak se čtou její zápisy
+- `$texy->htmlOutput` určuje, jak vypadá výsledné HTML: adresy obrázků a odkazů, značky, třídy a odsazení
+- `$texy->htmlPolicy` a `$texy->urlPolicy` hlídají, co je dovolené: HTML značky, třídy, styly a adresy
+- `$texy->allowedSyntax` zapíná a vypíná jednotlivé zápisy
 
-Hlavní třída obsahuje globální nastavení a vlastnosti ovlivňující celé zpracování.
+Markdown má tytéž objekty. Když mu při vytvoření předáte ty z `$texy`, jako v ukázce, oba jazyky je sdílejí: nastavení napíšete jednou a platí pro články v Markdownu i v syntaxi Texy, včetně pozdějších změn. Jen `allowedSyntax` má každý jazyk vlastní, protože každý má jiné zápisy. Objekty samotné vyměnit nejde, `$texy->config = …` skončí chybou, měníte jen jejich hodnoty.
 
-
-Povolené syntaxe ($allowed) .{toc: $allowed}
---------------------------------------------
-
-Pole `$allowed` kontroluje, které části syntaxe Texy jsou aktivní:
-
-```php
-// Výchozí: vše povoleno kromě emotikonů a frází ins/del/sup/sub
-$texy->allowed['image'] = true;
-$texy->allowed['emoticon'] = false;
-
-// Vypnout obrázky
-$texy->allowed['image'] = false;
-
-// Vypnout HTML značky ve vstupu
-$texy->allowed['html/tag'] = false;
-$texy->allowed['html/comment'] = false;
-
-// Vypnout různé typy odkazů
-$texy->allowed['link/reference'] = false;
-$texy->allowed['link/email'] = false;
-$texy->allowed['link/url'] = false;
-```
-
-**Kompletní seznam syntaxí:**
-
-|---
-| Klíč | Výchozí | Popis
-|---
-| `image` | `true` | Obrázky `[* img.jpg *]`
-| `figure` | `true` | Obrázky s popiskou
-| `link/reference` | `true` | Reference `[ref]`
-| `link/email` | `true` | E-mailové adresy
-| `link/url` | `true` | Automatické URL
-| `link/definition` | `true` | Definice referencí
-| `heading/underlined` | `true` | Podtržené nadpisy
-| `heading/surrounded` | `true` | Ohraničené nadpisy
-| `horizline` | `true` | Horizontální čáry
-| `blockquote` | `true` | Citace
-| `list` | `true` | Seznamy
-| `list/definition` | `true` | Definiční seznamy
-| `table` | `true` | Tabulky
-| `phrase/strong` | `true` | Tučné písmo `**text**`
-| `phrase/em` | `true` | Kurzíva `//text//`
-| `phrase/em-alt` | `true` | Kurzíva `*text*`
-| `phrase/code` | `true` | Kód ```text```
-| `phrase/ins` | `false` | Vložený text `++text++`
-| `phrase/del` | `false` | Smazaný text `--text--`
-| `phrase/sup` | `false` | Horní index `^^text^^`
-| `phrase/sub` | `false` | Dolní index `__text__`
-| `html/tag` | `true` | HTML značky ve vstupu
-| `html/comment` | `true` | HTML komentáře
-| `emoticon` | `false` | Emotikony `:-)`, `:-(`
-| `blocks` | `true` | Bloky `/-- \--`
-| `typography` | `true` | Typografické úpravy
-| `longwords` | `true` | Dělení dlouhých slov
+Stránka je proto rozdělená na tři části: [nastavení enginu |#Engine], která platí pro oba jazyky, [Markdown |#Markdown] a [syntaxi Texy |#Syntaxe Texy]. Přecházíte z verze 3? Kam se přestěhovala stará nastavení, najdete na stránce [Přechod z Texy 3 |upgrading].
 
 
-Povolené HTML značky ($allowedTags) .{toc: $allowedTags}
---------------------------------------------------------
-
-Kontroluje, které HTML značky mohou být ve výstupu (a na vstupu):
-
-```php
-// Výchozí je whitelist všech validních HTML5 značek; Texy::ALL povolí libovolnou značku
-$texy->allowedTags = Texy\Texy::ALL;
-
-// Zakázat všechny HTML značky
-$texy->allowedTags = Texy\Texy::NONE;
-
-// Povolit jen konkrétní značky
-$texy->allowedTags = [
-	'strong' => [],  // <strong> bez atributů
-	'a' => ['href', 'title'],  // <a> s atributy
-	'img' => Texy\Texy::ALL,  // <img> s jakýmikoliv atributy
-];
-```
-
-**Formáty:**
-- `Texy::ALL` - povoleny jsou všechny značky
-- `Texy::NONE` - povolena není žádná značka
-- Pole - povolené značky jako klíče, povolené atributy jako hodnoty
-
-
-Povolené CSS třídy ($allowedClasses) .{toc: $allowedClasses}
-------------------------------------------------------------
-
-Kontroluje, které CSS třídy a ID mohou být použity:
-
-```php
-// Výchozí: všechny třídy a ID povoleny
-$texy->allowedClasses = Texy\Texy::ALL;
-
-// Zakázat třídy a ID
-$texy->allowedClasses = Texy\Texy::NONE;
-
-// Povolit konkrétní třídy a ID
-$texy->allowedClasses = [
-	'highlight',
-	'important',
-	'#main',  // ID začínají #
-	'#sidebar',
-];
-```
-
-Použití:
-```texy
-Text s třídou .[highlight]
-
-Text s ID .[#main]
-```
-
-
-Povolené CSS styly ($allowedStyles) .{toc: $allowedStyles}
-----------------------------------------------------------
-
-Kontroluje, které inline CSS vlastnosti mohou být použity:
-
-```php
-// Výchozí: všechny styly povoleny
-$texy->allowedStyles = Texy\Texy::ALL;
-
-// Zakázat inline styly
-$texy->allowedStyles = Texy\Texy::NONE;
-
-// Povolit konkrétní CSS vlastnosti
-$texy->allowedStyles = [
-	'color',
-	'background-color',
-	'font-size',
-];
-```
-
-Použití:
-```texy
-Text s barvou .{color: red}
-```
-
-
-CSS třídy pro zarovnání ($alignClasses) .{toc: $alignClasses}
--------------------------------------------------------------
-
-Místo inline stylů `style="text-align:left"` můžete použít CSS třídy:
-
-```php
-// Výchozí: všechny hodnoty null (použijí se inline styly)
-$texy->alignClasses = [
-	'left' => null,
-	'right' => null,
-	'center' => null,
-	'justify' => null,
-	'top' => null,
-	'middle' => null,
-	'bottom' => null,
-];
-
-// Nastavit třídy
-$texy->alignClasses['left'] = 'text-left';
-$texy->alignClasses['right'] = 'text-right';
-$texy->alignClasses['center'] = 'text-center';
-```
-
-Použití:
-```texy
-Text zarovnaný doleva .<
-
-Text zarovnaný doprava .>
-```
-
-S nastaveným `alignClasses` vygeneruje `<p class="text-left">` místo `<p style="text-align:left">`.
-
-
-Další vlastnosti
-----------------
-
-```php
-// Spojování řádků do odstavců (výchozí: true)
-$texy->mergeLines = true;
-
-// Šířka tabulátoru (výchozí: 8)
-$texy->tabWidth = 8;
-
-// Maskování emailů před roboty (výchozí: true)
-$texy->obfuscateEmail = true;
-
-// Odstraňování měkkých spojovníků (výchozí: true)
-$texy->removeSoftHyphens = true;
-
-// Element pro netextové odstavce (výchozí: 'div')
-$texy->nontextParagraph = 'div';
-```
-
-
-Moduly
+Engine
 ======
 
-Každý modul zpracovává konkrétní část syntaxe. Moduly jsou přístupné jako public properties třídy `Texy\Texy`.
+Nastavení v této části platí stejně pro Markdown i pro syntaxi Texy, pokud Markdown sdílí objekty enginu, jak ukazuje úvod stránky.
 
 
-HeadingModule
--------------
-
-Zpracovává nadpisy (podtržené i ohraničené).
-
-```php
-// Úroveň nejvyššího nadpisu (výchozí: 1)
-$texy->headingModule->top = 1;  // <h1>
-
-// Generovat automatická ID (výchozí: false)
-$texy->headingModule->generateID = true;
-
-// Prefix pro generovaná ID (výchozí: 'toc-')
-$texy->headingModule->idPrefix = 'section-';
-
-// Více znaků = vyšší nadpis? (výchozí: true)
-$texy->headingModule->moreMeansHigher = true;
-
-// Režim vyvažování (výchozí: DYNAMIC)
-$texy->headingModule->balancing = Texy\Modules\HeadingModule::DYNAMIC;
-```
-
-Po zpracování:
-
-```php
-// První nadpis (pro <title>)
-echo $texy->headingModule->title;
-
-// Obsah (Table of Contents)
-print_r($texy->headingModule->TOC);
-```
-
-
-PhraseModule
-------------
-
-Zpracovává inline formátování (tučné, kurzíva, odkazy v textu...).
-
-```php
-// HTML značky pro jednotlivé fráze (výchozí: viz níže)
-$texy->phraseModule->tags = [
-	'phrase/strong' => 'strong',
-	'phrase/em' => 'em',
-	'phrase/code' => 'code',
-	// ... další
-];
-
-// Povolit odkazy ve frázích (výchozí: true)
-$texy->phraseModule->linksAllowed = true;
-```
-
-
-LinkModule
+Typografie
 ----------
 
-Zpracovává odkazy, reference a URL.
+Jak typografie vypadá, ukazuje [úvod |@home#Typografie]. Jazyk textu, podle kterého Texy volí uvozovky, je výchozí `cs`:
 
 ```php
-// Kořenová cesta pro odkazy (výchozí: null)
-$texy->linkModule->root = '/articles/';
-
-// CSS třída pro odkazy na obrázky (deprecated)
-$texy->linkModule->imageClass = 'image-link';
-
-// Vždy přidávat rel="nofollow" (výchozí: false)
-$texy->linkModule->forceNoFollow = false;
-
-// Zkracovat URL na čitelnější formu (výchozí: true)
-$texy->linkModule->shorten = true;
+$texy->config->locale = 'en';
 ```
 
-**Reference:**
+Texy zná `bg`, `cs`, `de`, `el`, `en`, `es`, `fr`, `hu`, `it`, `ja`, `pl`, `pt`, `ro`, `ru`, `sk`, `sl`, `tr` a `uk`. Jazyk, který nezná, ohlásí výjimkou `Texy\InvalidArgumentException` při převodu. Další jazyk přidáte do pole `locales`. Jeho klíč `quotes` obsahuje čtveřici uvozovek: otevírací a zavírací hlavní, pak otevírací a zavírací vnořené.
 
 ```php
-// Přidat referenci
-$link = new Texy\Link('https://example.com');
-$link->modifier->title = 'Ukázková stránka';
-$link->label = 'Příklad';
-$texy->linkModule->addReference('example', $link);
+$texy->config->locales['xx'] = ['quotes' => ["\u{00BB}", "\u{00AB}", "\u{203A}", "\u{2039}"]];
+$texy->config->locale = 'xx';
 ```
 
-Použití:
-```texy
-Odkaz na [example]
-```
-
-
-ImageModule
------------
-
-Zpracovává obrázky.
+V češtině, slovenštině a polštině nesmí jednopísmenná předložka nebo spojka zůstat na konci řádku, a Texy ji proto spojí s následujícím slovem pevnou mezerou. V češtině jsou to `k`, `s`, `v`, `z`, `o`, `u` a `i`, malá i velká, a velké `A`. Která slova to jsou, určuje klíč `oneLetterWords` v řádku jazyka v poli `locales`, a jazyk, který ho nemá, pevné mezery nedostane. Seznam můžete upravit nebo ho přidat dalšímu jazyku:
 
 ```php
-// Kořenová cesta pro obrázky (výchozí: 'images/')
-$texy->imageModule->root = '/assets/images/';
-
-// Kořenová cesta pro linkované obrázky (deprecated)
-$texy->imageModule->linkedRoot = '/assets/images/full/';
-
-// Fyzická cesta na disku (pro zjištění rozměrů)
-$texy->imageModule->fileRoot = __DIR__ . '/public/images/';
-
-// CSS třída pro plovoucí obrázky (výchozí: null)
-$texy->imageModule->leftClass = 'float-left';
-$texy->imageModule->rightClass = 'float-right';
-
-// Výchozí alternativní text (deprecated)
-$texy->imageModule->defaultAlt = 'Obrázek';
+$texy->config->locales['cs']['oneLetterWords'] .= 'a';  // vázat i spojku a
 ```
 
-**Reference:**
+Dlouhá slova v češtině a slovenštině Texy rozdělí vložením měkkých spojovníků, neviditelných znaků, na kterých prohlížeč smí slovo zlomit. Dělí podle českých slabik, a text v jiném jazyce proto nechá celý:
 
 ```php
-// Přidat referenci
-$image = new Texy\Image;
-$image->URL = 'photo.jpg';
-$image->modifier->title = 'Fotografie';
-$texy->imageModule->addReference('photo', $image);
+$texy->config->hyphenationWordLimit = 20;  // dělit slova od 20 znaků
 ```
 
-
-FigureModule
-------------
-
-Zpracovává obrázky s popiskou.
+Typografii i dělení slov můžete vypnout:
 
 ```php
-// HTML element (výchozí: 'div')
-$texy->figureModule->tagName = 'figure';
-
-// CSS třída (výchozí: 'figure')
-$texy->figureModule->class = 'photo-figure';
-
-// Třídy pro plovoucí obrázky (výchozí: null)
-$texy->figureModule->leftClass = 'figure-left';
-$texy->figureModule->rightClass = 'figure-right';
-
-// Offset pro výpočet šířky (deprecated)
-$texy->figureModule->widthDelta = 20;
-
-// Vyžadovat popisku (deprecated)
-$texy->figureModule->requireCaption = true;
+$texy->config->typography = false;
+$texy->config->hyphenation = false;
 ```
 
 
-ListModule
-----------
+Nadpisy
+-------
 
-Zpracovává odrážkové, číslované a definiční seznamy.
+Článek na blogu je pod nadpisem stránky, takže jeho nadpisy mají začínat od `<h2>`. Tohle zařídí `headingTop`:
 
 ```php
-// Definice odrážek a stylu (výchozí: viz zdrojový kód)
-$texy->listModule->bullets = [
-	'*' => ['\*[\ \t]', 0, ''],
-	'-' => ['[\x{2013}-](?![>-])', 0, ''],
-	// ... další
-];
+$texy->config->headingTop = 2;           // nejvyšší nadpis bude <h2>, výchozí 1
+$texy->config->headingIds = true;        // každý nadpis dostane id, výchozí false
+$texy->config->headingIdPrefix = 'toc-'; // předpona vygenerovaných id
 ```
 
+Z nadpisu `# Jak jsme sušili švestky` je pak `<h2 id="toc-jak-jsme-susili-svestky">` a z `## Sklizeň` `<h3 id="toc-sklizen">`. Nadpis, který by po posunu vyšel hlouběji než `<h6>`, zůstane `<h6>`.
 
-TableModule
------------
+Syntaxe Texy navíc umí nadpisy vyvažovat, tedy sama určit, který nadpis v článku je nejdůležitější. Jak, popisuje [Vyvažování nadpisů |#Vyvažování nadpisů].
 
-Zpracovává tabulky.
+Seznam nadpisů pro obsah článku nebo pro `<title>` stránky přečtete z dokumentu. Místo `toHtml()` převedete text ve dvou krocích, abyste se k dokumentu dostali:
 
 ```php
-// CSS třídy pro řádky (výchozí: null)
-$texy->tableModule->oddClass = 'odd';
-$texy->tableModule->evenClass = 'even';
-```
-
-*Poznámka: `oddClass` a `evenClass` jsou deprecated.*
-
-
-HorizLineModule
----------------
-
-Zpracovává horizontální čáry.
-
-```php
-// CSS třídy podle typu (výchozí: null)
-$texy->horizLineModule->classes = [
-	'-' => 'hr-line',
-	'*' => 'hr-star',
-];
-```
-
-
-TypographyModule
-----------------
-
-Zpracovává typografické úpravy.
-
-```php
-// Locale (výchozí: 'cs')
-$texy->typographyModule->locale = 'en';
-```
-
-**Podporované locales:**
-- `cs` - české uvozovky „text“ a ‚text‘
-- `en` - anglické uvozovky “text” a ‘text’
-- `fr` - francouzské uvozovky «text» a ‹text›
-- `de` - německé uvozovky „text“ a ‚text‘
-- `pl` - polské uvozovky „text” a ‚text’
-
-
-LongWordsModule
----------------
-
-Rozděluje dlouhá slova pomocí `&shy;`.
-
-```php
-// Maximální délka slova (výchozí: 20)
-$texy->longWordsModule->wordLimit = 25;
-```
-
-
-EmoticonModule
---------------
-
-Nahrazuje emotikony za obrázky nebo Unicode znaky.
-
-```php
-// CSS třída (výchozí: null)
-$texy->emoticonModule->class = 'emoji';
-
-// Cesta k obrázkům (deprecated)
-$texy->emoticonModule->root = '/images/smilies/';
-$texy->emoticonModule->fileRoot = __DIR__ . '/public/smilies/';
-
-// Definice emotikonů (výchozí: základní sada)
-$texy->emoticonModule->icons = [
-	':-)' => '🙂',
-	':-(' => '☹',
-	';-)' => '😉',
-	// ... nebo cesty k obrázkům
-	':cool:' => 'cool.gif',
-];
-```
-
-
-HtmlModule
-----------
-
-Zpracovává HTML značky a komentáře ve vstupním textu.
-
-```php
-// Zobrazit HTML komentáře na výstupu (výchozí: true)
-$texy->htmlModule->passComment = true;
-```
-
-
-HtmlOutputModule
-----------------
-
-Formátuje výstupní HTML.
-
-```php
-// Formátovat výstup (odsazení) (výchozí: true)
-$texy->htmlOutputModule->indent = true;
-
-// Základní odsazení (výchozí: 0)
-$texy->htmlOutputModule->baseIndent = 0;
-
-// Maximální šířka řádku (výchozí: 80)
-$texy->htmlOutputModule->lineWrap = 100;
-
-// Zachovat mezery v těchto elementech (výchozí: seznam)
-$texy->htmlOutputModule->preserveSpaces = [
-	'textarea', 'pre', 'script', 'code', 'samp', 'kbd',
-];
-```
-
-
-ScriptModule
-------------
-
-Zpracovává volání `{{makro}}`.
-
-```php
-// Oddělovač argumentů (výchozí: ',')
-$texy->scriptModule->separator = ';';
-```
-
-
-Třída Texy\Configurator .{toc: Texy\Configurator}
-=================================================
-
-Předpřipravené konfigurační sady pro časté případy použití.
-
-
-safeMode() - Bezpečný režim .{toc: safeMode()}
-----------------------------------------------
-
-Konfigurace pro zpracování **nedůvěryhodného obsahu** od uživatelů.
-
-```php
-Texy\Configurator::safeMode($texy);
-```
-
-**Co dělá:**
-- Zakáže třídy a ID (`$allowedClasses = NONE`)
-- Zakáže inline styly (`$allowedStyles = NONE`)
-- Povolí jen bezpečné HTML značky:
-
-```php
-[
-	'a' => ['href', 'title'],
-	'abbr' => ['title'],
-	'b' => [],
-	'br' => [],
-	'cite' => [],
-	'code' => [],
-	'em' => [],
-	'i' => [],
-	'strong' => [],
-	'sub' => [],
-	'sup' => [],
-	'q' => [],
-	'small' => [],
-]
-```
-
-- Filtruje URL schémata (jen `http:`, `https:`, `ftp:`, `mailto:`)
-- Zakáže obrázky
-- Zakáže definice referencí
-- Zakáže HTML komentáře
-- Přidá `rel="nofollow"` ke všem odkazům
-
-
-disableLinks() - Vypnout odkazy .{toc: disableLinks()}
-------------------------------------------------------
-
-Zakáže všechny typy odkazů.
-
-```php
-Texy\Configurator::disableLinks($texy);
-```
-
-**Co dělá:**
-- Zakáže všechny typy odkazů (`link/reference`, `link/email`, `link/url`, `link/definition`)
-- Zakáže odkazy ve frázích (`phraseModule->linksAllowed = false`)
-- Odebere `<a>` z povolených značek
-
-
-disableImages() - Vypnout obrázky .{toc: disableImages()}
----------------------------------------------------------
-
-Zakáže všechny typy obrázků.
-
-```php
-Texy\Configurator::disableImages($texy);
-```
-
-**Co dělá:**
-- Zakáže obrázky (`image`, `figure`, `image/definition`)
-- Odebere `<img>`, `<object>`, `<embed>`, `<applet>` z povolených značek
-
-
-Bezpečnost
-==========
-
-Texy bere bezpečnost vážně, ale jeho ochrany proti běžným útokům aktivuje bezpečný režim - zapněte ho přes `Configurator::safeMode()`, kdykoli zpracováváte nedůvěryhodný vstup.
-
-
-Ochrana proti XSS
------------------
-
-Cross-Site Scripting (XSS) je útok, kdy útočník vloží škodlivý JavaScript do stránky.
-
-**Příklad útoků, které bezpečný režim zablokuje:**
-
-```texy
-Pokus o útok: <script>alert('XSS')</script>
-
-Pokus o útok: <img src=x onerror="alert('XSS')">
-
-Pokus o útok: "klikni":javascript:alert('XSS')
-
-Pokus o útok: [* image.jpg onload="alert('XSS')" *]
-```
-
-V bezpečném režimu Texy:
-- **Validuje HTML** - odstraní nepovolené značky a atributy
-- **Filtruje URL** - povolí jen bezpečná schémata (`http:`, `https:`, `mailto:`, `ftp:`)
-- **Escapuje obsah** - správně escapuje text v atributech
-- **Sanitizuje atributy** - odstraní event handlery (`onclick`, `onerror`, ...)
-
-```php
-$texy = new Texy\Texy;
-Texy\Configurator::safeMode($texy);
-
-$input = '<script>alert("XSS")</script>';
-$output = $texy->process($input);
-
-// Výstup: prázdný (script tag odstraněn)
-```
-
-
-Validace URL
-------------
-
-Texy kontroluje URL ve všech odkazech a obrázcích:
-
-```php
-$texy = new Texy\Texy;
-
-// Nastavit povolená schémata (výchozí v safeMode)
-$texy->urlSchemeFilters[Texy\Texy::FILTER_ANCHOR] =
-	'#https?:|ftp:|mailto:#Ai';
-$texy->urlSchemeFilters[Texy\Texy::FILTER_IMAGE] =
-	'#https?:#Ai';
-```
-
-**Příklady blokovaných URL:**
-
-```texy
-"útok":javascript:alert('XSS')  // blokováno
-"útok":data:text/html,<script>  // blokováno
-[* javascript:alert() *]  // blokováno
-```
-
-
-Filtrování HTML značek
-----------------------
-
-Kontrola přes `$allowedTags`:
-
-```php
-$texy = new Texy\Texy;
-
-// Povolit jen bezpečné značky
-$texy->allowedTags = [
-	'p' => [],
-	'strong' => [],
-	'em' => [],
-	'a' => ['href', 'title'],  // jen tyto atributy
-];
-
-$input = '<p>Text <script>alert()</script></p>';
-$output = $texy->process($input);
-
-// Výstup: <p>Text alert()</p>
-// (script tag odstraněn)
-```
-
-
-Praktický příklad
------------------
-
-```php
-function processComment(string $userInput): string
-{
-	$texy = new Texy\Texy;
-
-	// Bezpečný režim
-	Texy\Configurator::safeMode($texy);
-
-	// Dodatečná omezení
-	$texy->allowed['link/url'] = false;  // zakázat auto-linky
-	$texy->allowed['html/tag'] = false;  // zakázat HTML
-
-	// Zpracovat
-	return $texy->process($userInput);
+$document = $markdown->parse($text);
+$markdown->transform($document);
+
+foreach ($document->find(Texy\Nodes\HeadingNode::class) as $heading) {
+	echo $heading->level, ' ', $heading->getTitle(), ' ', $heading->id, "\n";
 }
 
-// Použití
-$comment = $_POST['comment'];
-$html = processComment($comment);
-echo $html;  // bezpečný výstup
+$html = $markdown->renderHtml($document);
 ```
 
+```
+2 Jak jsme sušili švestky toc-jak-jsme-susili-svestky
+3 Sklizeň toc-sklizen
+3 Sušení toc-suseni
+```
 
-Best practices
---------------
+`parse()` text rozebere, `transform()` mimo jiné spočítá úrovně a id nadpisů a `renderHtml()` z dokumentu vytvoří HTML, stejné jako by vrátil `toHtml()`. Titulek stránky je `$document->findFirst(Texy\Nodes\HeadingNode::class)?->getTitle()`. U syntaxe Texy se volají tytéž metody na `$texy`. Co přesně se v jednotlivých krocích děje, popisuje [architektura |architecture].
 
-1. **Vždy použijte safeMode()** pro uživatelský obsah
-2. **Validujte vstup** před předáním Texy (délka, formát)
-3. **Limitujte HTML značky** podle potřeby
-4. **Kontrolujte výstup** - i když je Texy bezpečné, kontrola navíc nikdy neuškodí
-5. **Logujte podezřelé pokusy** - může vám to pomoci identifikovat útočníky
+
+Cesty k obrázkům a odkazům
+--------------------------
+
+Autor v článku napíše jen `susarna.jpg` nebo `clanky/sklizen` a Texy před relativní adresu doplní předponu:
 
 ```php
-$texy = new Texy\Texy;
-Texy\Configurator::safeMode($texy);
-
-// Logování
-$texy->addHandler('htmlTag', function($invocation, $el, $isStart) {
-	if ($el->getName() === 'script') {
-		error_log('XSS attempt detected!');
-	}
-	return $invocation->proceed();
-});
+$texy->htmlOutput->imageBaseUrl = '/images/clanky/';  // výchozí null, bez předpony
+$texy->htmlOutput->linkBaseUrl = '/blog/';            // výchozí null, bez předpony
 ```
 
-{{maintitle: Konfigurace Texy: moduly, bezpečnost a nastavení}}
-{{description: Kompletní průvodce konfigurací Texy v PHP: ovládání všech modulů, bezpečnost pro nedůvěryhodné vstupy pomocí safe mode a přizpůsobení vašim potřebám.}}
+Z `susarna.jpg` se tak stane `/images/clanky/susarna.jpg` a z odkazu na `clanky/sklizen` adresa `/blog/clanky/sklizen`. Adresy, které začínají lomítkem, schématem jako `https:` nebo `mailto:`, a odkazy na kotvu `#sekce` zůstanou, jak je autor napsal.
+
+Když Texy prozradíte, kde obrázky leží na disku, zjistí jejich rozměry a doplní je do HTML. Prohlížeč pak může stránku rozvrhnout dřív, než se obrázky načtou:
+
+```php
+$texy->htmlOutput->imageBaseUrl = '/images/';
+$texy->htmlOutput->imageBasePath = __DIR__ . '/www/images';
+```
+
+```html
+<img src="/images/susarna.png" alt="Sušárna" width="300" height="200">
+```
+
+Rozměry, které autor napíše sám, mají přednost.
+
+
+Odkazy
+------
+
+```php
+$texy->htmlOutput->linkNoFollow = false;   // rel="nofollow" u absolutních odkazů
+$texy->htmlOutput->obfuscateEmail = true;  // e-mailové adresy zamaskovat před roboty
+$texy->htmlOutput->shortenUrls = true;     // dlouhé adresy zobrazit zkráceně
+```
+
+S `linkNoFollow` dostanou `rel="nofollow"` odkazy na absolutní adresy, tedy na cizí weby. Odkazy v rámci webu, jako `/kontakt`, ho nedostanou.
+
+`obfuscateEmail` vloží do zobrazené adresy HTML komentář, takže `jana@example.com` zůstane pro čtenáře stejná, ale jednoduchý robot sbírající adresy ji nepozná. `shortenUrls` zkrátí dlouhou adresu, která se v textu zobrazuje jako odkaz, na `https://example.com/…tek/a/jablek`. Obě nastavení platí jen pro syntaxi Texy, Markdown zobrazuje adresy přesně tak, jak je autor napsal.
+
+
+Obrázky
+-------
+
+Obrázek s popiskem pod sebou je zápis syntaxe Texy a vznikne z něj sémantické HTML5. Tenhle je navíc zarovnaný doprava:
+
+```texy
+[* susarna.jpg .(Sušárna na půdě) >] *** Foto: Jana Nováková
+```
+
+```html
+<figure style="float:right"><img src="susarna.jpg" alt="Sušárna na půdě">
+	<figcaption>Foto: Jana Nováková</figcaption>
+</figure>
+```
+
+Zarovnání doleva nebo doprava je ve výchozím stavu inline styl `float`, u obrázku i u obrázku s popiskem. Pokud máte v CSS hotové třídy, přiřaďte je:
+
+```php
+$texy->htmlOutput->floatClasses['left'] = 'vlevo';
+$texy->htmlOutput->floatClasses['right'] = 'vpravo';
+```
+
+Pokud vaše šablony počítají s jiným HTML, změňte i značku a přidejte třídu. Jiná značka než `figure` dá popisek do `<p>`:
+
+```php
+$texy->htmlOutput->figureTag = 'div';     // výchozí 'figure'
+$texy->htmlOutput->figureClass = 'figure'; // výchozí null, bez třídy
+```
+
+```html
+<div class="figure vpravo"><img src="susarna.jpg" alt="Sušárna na půdě">
+	<p>Foto: Jana Nováková</p>
+</div>
+```
+
+Obrázek, který v syntaxi Texy stojí sám na řádku, dostane `figureTag` i bez popisku. Odstavec s více obrázky, a v Markdownu i s jediným, Texy neobalí do `<p>`, ale do `<div>`. Jinou značku nastavíte v `imageParagraphTag`:
+
+```php
+$texy->htmlOutput->imageParagraphTag = 'p';  // výchozí 'div'
+```
+
+
+Zarovnání
+---------
+
+Modifikátory zarovnání (`.<`, `.>`, `.<>`, `.=` a v buňkách tabulky i svislé `.^`, `.-`, `._`) i zarovnání sloupců tabulky v Markdownu vytvoří ve výchozím stavu inline styl, třeba `style="text-align:center"`. Pokud máte v CSS hotové třídy, přiřaďte je:
+
+```php
+$texy->htmlOutput->textAlignClasses['left'] = 'text-left';
+$texy->htmlOutput->textAlignClasses['center'] = 'text-center';
+$texy->htmlOutput->verticalAlignClasses['top'] = 'nahoru';
+```
+
+Klíče `textAlignClasses` jsou `left`, `right`, `center` a `justify`, klíče `verticalAlignClasses` jsou `top`, `middle` a `bottom`. Zarovnání, které třídu nemá, zůstane jako inline styl.
+
+
+Značky a třídy prvků
+--------------------
+
+```php
+$g = $texy->htmlOutput;
+$g->phraseTags['strong'] = 'b';           // tučný text jako <b> místo <strong>
+$g->horizontalRuleClasses['-'] = 'cara';  // třída vodorovné čáry podle znaku, kterým je napsaná
+$g->emoticonClass = null;                 // třída <span> kolem emotikonů
+$g->passHtmlComments = true;              // HTML komentáře z textu zachovat ve výstupu
+```
+
+`phraseTags` určuje, jakou značku dostane který druh zvýraznění. Klíče pojmenovávají význam, ne zápis, a proto platí pro oba jazyky: `strong` (tučně), `emphasis` (kurzíva, ať je napsaná `*…*`, `//…//` nebo `_…_`), `inserted`, `deleted`, `superscript`, `subscript`, `span`, `abbreviation`, `quote` a `code` pro kód v textu. Vodorovná čára napsaná pomlčkami `---` má klíč `-`, hvězdičkami `***` klíč `*`, a to v obou jazycích. Podtržítka `___` v Markdownu mají klíč `_`.
+
+
+Formátování HTML kódu
+---------------------
+
+Texy vypisuje HTML odsazené a zalomené, aby se v něm dalo číst:
+
+```php
+$g = $texy->htmlOutput;
+$g->indent = true;       // odsazovat vnořené bloky
+$g->baseIndent = 0;      // počáteční úroveň odsazení, když HTML vkládáte do odsazené šablony
+$g->lineWrap = 80;       // zalamovat řádky delší než 80 znaků, 0 = nezalamovat
+$g->preserveSpaces = ['textarea', 'pre', 'script', 'code', 'samp', 'kbd'];  // značky, v nichž se mezery nemění
+```
+
+
+Povolené HTML značky, třídy a styly
+-----------------------------------
+
+Tři seznamy na `$texy->htmlPolicy` určují, co z HTML a z modifikátorů se dostane do výstupu. Hodnota `true` povolí všechno, `false` nic.
+
+```php
+$texy->htmlPolicy->allowedTags = [
+	'b' => [],            // <b> bez atributů
+	'a' => ['href'],      // <a> jen s atributem href
+	'img' => true,        // <img> s jakýmikoli atributy
+];
+```
+
+Výchozí seznam značek obsahuje běžné značky HTML5, každou se všemi atributy. Klíč `'*'` vyjmenuje atributy povolené u všech značek. Značka, která na seznamu chybí, se ve výstupu zobrazí jako text, a nepovolený atribut zmizí. Platí to pro HTML napsané v syntaxi Texy i v Markdownu:
+
+```texy
+<b class="x">tučně</b> <a href="https://example.com" onclick="x()">odkaz</a> <i>kurzíva</i>
+```
+
+```html
+<p><b>tučně</b> <a href="https://example.com">odkaz</a>
+&lt;i&gt;kurzíva&lt;/i&gt;</p>
+```
+
+Názvy značek a atributů se porovnávají bez ohledu na velikost písmen, stejně jako v HTML. Značka, kterou HTML nezná, třeba `<foo-bar>`, se ve výchozím stavu zobrazí jako text. Projde jen s `allowedTags = true`.
+
+Třídy a styly z modifikátorů syntaxe Texy hlídají další dva seznamy. ID se v seznamu tříd píše s mřížkou:
+
+```php
+$texy->htmlPolicy->allowedClasses = ['photo', '#main'];  // výchozí true
+$texy->htmlPolicy->allowedStyles = ['color'];            // výchozí true
+```
+
+Z `.[photo]` pak vznikne `class="photo"`, `.[reklama]` se zahodí. Atributy `class` a `style` v HTML napsaném přímo do textu tyto seznamy nehlídají, o těch rozhoduje jen `allowedTags`.
+
+Texy 3 kontrolovalo atributy podle definice HTML 4 a zahodilo každý, který k dané značce nepatřil. Texy 4 propustí, co povolí `allowedTags`, protože HTML5 žádný pevný seznam nemá a `data-*` nebo `aria-*` atributy by se musely vyjmenovat. Chcete-li atributy omezit, vyjmenujte je.
+
+
+Povolené adresy
+---------------
+
+`$texy->urlPolicy` omezuje, na jaká schémata adres smějí vést odkazy a obrázky. Hodnotou je regulární výraz, `null` znamená bez omezení, což je výchozí stav:
+
+```php
+$texy->urlPolicy->linkPattern = '~https?:|ftp:|mailto:~A';
+$texy->urlPolicy->imagePattern = '~https?:~A';
+```
+
+Kontrolují se jen adresy se schématem. Relativní adresy jako `clanky/sklizen` projdou vždy. Odkaz na nepovolenou adresu nevznikne a zůstane po něm jen text. Z obrázku zůstane v Markdownu jeho popis, v syntaxi Texy celý jeho zápis jako text.
+
+`urlPolicy` patří k `htmlPolicy`, která podle ní kontroluje adresy v HTML značkách. Markdownu proto stačí předat `htmlPolicy`, `urlPolicy` si vezme s ní. Když předáte obě, musí to být právě ta `urlPolicy`, kterou `htmlPolicy` používá, jinak Markdown vyhodí `Texy\InvalidArgumentException`.
+
+
+Bezpečný režim
+--------------
+
+Komentáře pod článkem píše kdokoli. Bezpečný režim zapne jedno volání. Pro Markdown:
+
+```php
+$comments = Texy\Markdown\Markdown::gfm(config: $texy->config);
+Texy\Markdown\Configurator::safeMode($comments);
+$html = $comments->toHtml($comment);
+```
+
+Pro syntaxi Texy:
+
+```php
+$comments = new Texy\Texy;
+Texy\Configurator::safeMode($comments);
+$html = $comments->toHtml($comment);
+```
+
+Na komentáře si vytvořte vlastní objekt, jiný než na články. Bezpečný režim totiž mění nastavení, se kterými jazyk pracuje, a kdyby je komentáře sdílely s články, omezil by i články. Sdílet můžete jen `config`, kterého se bezpečný režim netýká. Komentáře v Markdownu tak dostanou typografii jako články.
+
+Bezpečný režim nastaví:
+
+- třídy, ID a inline styly z modifikátorů zakázané (`allowedClasses` a `allowedStyles` na `false`)
+- jen bezpečné HTML značky: `a` s atributy `href` a `title`, `abbr` s `title`, `b`, `br`, `cite`, `code`, `em`, `i`, `strong`, `sub`, `sup`, `q`, `small`, a u všech atributy `title`, `lang` a `dir`
+- odkazy jen na `http:`, `https:`, `ftp:` a `mailto:`, obrázky jen na `http:` a `https:`
+- `rel="nofollow"` u odkazů na cizí weby
+- v Markdownu vypnuté HTML komentáře ve výstupu, v syntaxi Texy vypnuté HTML komentáře, definice odkazů a obrázky
+
+Oba jazyky tak v komentáři pustí `<b>` jako tučné písmo a `<script>` zobrazí jako text:
+
+```
+Skvělý recept! <script>alert(1)</script> <b>Díky!</b>
+```
+
+```html
+<p>Skvělý recept! &lt;script&gt;alert(1)&lt;/script&gt; <b>Díky!</b></p>
+```
+
+Obrázek v komentáři v Markdownu se zobrazí, jen když vede na `http:` nebo `https:`. Z obrázku s jinou adresou, třeba `javascript:`, zůstane jen jeho popis. V syntaxi Texy jsou obrázky v bezpečném režimu vypnuté, a pokud je v komentářích chcete, zapněte je parametrem `images`. Platí pro ně totéž omezení adres a definice obrázků zůstanou vypnuté:
+
+```php
+Texy\Configurator::safeMode($comments, images: true);
+```
+
+Pro syntaxi Texy jsou ještě dvě předpřipravená nastavení:
+
+- `Texy\Configurator::disableImages($texy)` vypne všechny zápisy obrázků a z povolených značek odebere `img`, `object`, `embed` a `applet`
+- `Texy\Configurator::disableLinks($texy)` vypne odkazy, e-mailové adresy a definice odkazů a odebere značku `a`
+
+
+Markdown
+========
+
+`Texy\Markdown\Markdown` čte Markdown podle specifikace CommonMark. Rozšíření GitHub Flavored Markdown (tabulky, úkolové seznamy, přeškrtnutí, adresy bez závorek a filtr nebezpečných značek) zapne statická továrna:
+
+```php
+$markdown = Texy\Markdown\Markdown::gfm();   // CommonMark a všechna rozšíření GFM
+$markdown = new Texy\Markdown\Markdown;      // jen CommonMark
+```
+
+Konstruktor i `gfm()` přijímají tytéž objekty nastavení: `config`, `htmlOutput`, `htmlPolicy` a `urlPolicy`. Když je předáte z `$texy`, jak ukazuje [úvod stránky |#Konfigurace], platí pro Markdown všechno z části [Engine |#Engine]. Když je nepředáte, vytvoří si Markdown vlastní s výchozími hodnotami, jen typografii nastaví na angličtinu a dělení slov vypne. Tytéž objekty pak najdete na `$markdown->config`, `$markdown->htmlOutput` a tak dál:
+
+```php
+$markdown = Texy\Markdown\Markdown::gfm();
+$markdown->config->locale = 'cs';
+```
+
+Předat můžete i jen některé objekty, třeba jen `config`, když má Markdown převzít typografii a nadpisy, ale HTML chcete nastavit jinak.
+
+Každý zápis jde zapnout nebo vypnout zvlášť v poli `allowedSyntax`, třeba když v článcích nechcete tabulky nebo surové HTML:
+
+```php
+use Texy\Markdown\Syntax;
+
+$markdown->allowedSyntax[Syntax::Table] = false;
+$markdown->allowedSyntax[Syntax::HtmlBlock] = false;
+$markdown->allowedSyntax[Syntax::HtmlInline] = false;
+```
+
+|---
+| Konstanta | Zápis
+|---
+| `Syntax::HeadingAtx` | nadpis `# Nadpis`
+| `Syntax::HeadingSetext` | nadpis podtržený `===` nebo `---`
+| `Syntax::BlockQuote` | citace `>`
+| `Syntax::List` | seznamy
+| `Syntax::FencedCode` | blok kódu mezi <code>&#96;&#96;&#96;</code> nebo `~~~`
+| `Syntax::IndentedCode` | blok kódu odsazený čtyřmi mezerami
+| `Syntax::ThematicBreak` | vodorovná čára
+| `Syntax::HtmlBlock` | blok surového HTML
+| `Syntax::HtmlInline` | značka HTML v textu
+| `Syntax::LinkDefinition` | definice odkazu `[jméno]: adresa`
+| `Syntax::Link` | odkaz `[text](adresa)`
+| `Syntax::Image` | obrázek `![popis](adresa)`
+| `Syntax::Delimiter` | zvýraznění `*kurzíva*`, `**tučně**` a totéž s `_`
+| `Syntax::Autolink` | adresa ve špičatých závorkách
+| `Syntax::AutolinkEmail` | e-mail ve špičatých závorkách
+| `Syntax::CodeSpan` | kód v textu
+| `Syntax::Escape` | zpětné lomítko před zvláštním znakem
+| `Syntax::Entity` | HTML entity jako `&amp;`
+| `Syntax::HardBreak` | zalomení řádku dvěma mezerami
+| `Syntax::EscapedBreak` | zalomení řádku zpětným lomítkem
+| `Syntax::SoftBreak` | obyčejný konec řádku uvnitř odstavce
+| `Syntax::Table` | tabulky (GFM)
+| `Syntax::TaskList` | úkolové seznamy (GFM)
+| `Syntax::Strikethrough` | přeškrtnutý text `~~` (GFM)
+| `Syntax::AutolinkExtended` | adresy bez závorek (GFM)
+| `Syntax::TagFilter` | zneškodnění nebezpečných značek jako `<script>` (GFM)
+
+Markdown nemá obrázek s popiskem ani emotikony, takže nastavení `figureTag`, `figureClass` a `emoticonClass` se ho netýkají. Obrázek, který v odstavci stojí sám, obalí do značky z `imageParagraphTag`, ve výchozím stavu `<div>`.
+
+
+Syntaxe Texy
+============
+
+
+Které zápisy jsou zapnuté
+-------------------------
+
+Pole `$texy->allowedSyntax` zapíná a vypíná jednotlivé zápisy syntaxe Texy. Názvy jsou k dispozici i jako konstanty třídy `Texy\Syntax`:
+
+```php
+$texy->allowedSyntax['image'] = false;          // bez obrázků
+$texy->allowedSyntax['phrase/ins'] = true;      // zapnout ++vložený text++
+$texy->allowedSyntax[Texy\Syntax::Emoticon] = true;
+```
+
+Pole se čte jednou na začátku převodu, jeho změna během převodu se neprojeví.
+
+|---
+| Klíč | Výchozí | Zápis
+|---
+| `phrase/strong` | zapnuto | tučně `**text**`
+| `phrase/em` | zapnuto | kurzíva `//text//`
+| `phrase/em-alt` | zapnuto | kurzíva `*text*`
+| `phrase/strong+em` | zapnuto | tučná kurzíva `***text***`
+| `phrase/code` | zapnuto | kód <code>&#96;text&#96;</code>
+| `phrase/notexy` | zapnuto | text bez formátování `''text''`
+| `phrase/span`, `phrase/span-alt` | zapnuto | `"text .[třída]"` a `~text .[třída]~`
+| `phrase/quote` | zapnuto | citace v textu `>>text<<`
+| `phrase/acronym`, `phrase/acronym-alt` | zapnuto | zkratky `NBA((National Basketball Association))`
+| `phrase/sup-alt`, `phrase/sub-alt` | zapnuto | indexy `x^2`, `O_2`
+| `phrase/sup`, `phrase/sub` | vypnuto | indexy `x^^2^^`, `O__2__`
+| `phrase/ins` | vypnuto | vložený text `++text++`
+| `phrase/del` | vypnuto | smazaný text `--text--`
+| `phrase/quicklink` | zapnuto | odkaz na jedno slovo `slovo:[adresa]`
+| `phrase/wikilink` | zapnuto | odkaz `[text\|adresa]`
+| `phrase/markdown` | zapnuto | odkaz `[text](adresa)`
+| `phrase/escaped-asterix` | zapnuto | hvězdička zneplatněná zpětným lomítkem
+| `phrase/link` | zapnuto | odkaz na frázi `"text":adresa` nebo `**text**:adresa`, vypnutím zmizí i odkazy `slovo:[adresa]`, `[text\|adresa]` a `[text](adresa)`
+| `link/url` | zapnuto | adresa v textu jako odkaz
+| `link/email` | zapnuto | e-mail v textu jako odkaz
+| `link/definition` | zapnuto | definice odkazu `[jméno]: adresa`
+| `link/reference` | vypnuto | odkaz zapsaný jen jménem `[jméno]`
+| `image` | zapnuto | obrázek `[* foto.jpg *]`
+| `image/definition` | zapnuto | definice obrázku `[*jméno*]: foto.jpg`
+| `figure` | zapnuto | obrázek s popiskem
+| `emoticon` | vypnuto | emotikony `:-)`
+| `heading/underlined` | zapnuto | podtržené nadpisy
+| `heading/surrounded` | zapnuto | nadpisy `### Nadpis`
+| `list` | zapnuto | seznamy
+| `list/decimal`, `list/roman`, `list/alpha` | zapnuto | číslování `1.` a `1)`, `I.` a `I)`, `a)` a `A)`
+| `list/definition` | zapnuto | seznamy definic
+| `table` | zapnuto | tabulky
+| `blockquote` | zapnuto | citace `>`
+| `horizline` | zapnuto | vodorovná čára
+| `blocks` | zapnuto | všechny bloky `/--`
+| `block/code`, `block/pre`, `block/html`, `block/text`, `block/div`, `block/comment`, `block/default` | zapnuto | jednotlivé druhy bloků `/--`
+| `block/texysource` | vypnuto | blok `/--texysource`, který ukáže HTML svého obsahu jako zdrojový kód
+| `fenced-code` | zapnuto | blok kódu mezi <code>&#96;&#96;&#96;</code>
+| `html/tag` | zapnuto | HTML značky v textu
+| `html/comment` | zapnuto | HTML komentáře
+| `html/entity` | zapnuto | HTML entity jako `&amp;`
+| `script` | zapnuto | direktivy `{{jméno: hodnota}}`
+
+Typografie a dělení slov nejsou zápisy, vypínají se v [nastavení enginu |#Typografie].
+
+
+Odstavce
+--------
+
+```php
+$texy->config->mergeLines = true;
+```
+
+Ve výchozím stavu Texy spojí řádky odstavce do jednoho souvislého textu a nový řádek vytvoří jen tam, kde řádek začíná mezerou. S `false` se zalomí každý řádek.
+
+
+Vyvažování nadpisů
+------------------
+
+V syntaxi Texy autor nemusí přemýšlet, jestli článek začíná nadpisem první, nebo druhé úrovně. Texy nadpisy vyváží: nejdůležitější nadpis v článku dostane úroveň `headingTop` a ostatní se seřadí pod něj, ať autor začal kterýmkoli podtržením. Důležitost určuje znak podtržení: `#` je nejdůležitější, pak `*`, `=` a `-`.
+
+Vyvažování můžete vypnout. Každý znak podtržení pak má pevnou úroveň, `#` první, `*` druhou, `=` třetí a `-` čtvrtou, posunutou podle `headingTop`:
+
+```php
+$texy->config->headingBalancing = Texy\HeadingBalancing::Fixed;   // výchozí Dynamic
+```
+
+U nadpisů zapsaných mřížkami na začátku řádku, jako `### Nadpis`, určuje `headingMoreMeansHigher` (výchozí `true`), že víc mřížek znamená důležitější nadpis.
+
+Markdown nadpisy nevyvažuje. `#` je vždy první úroveň, `##` druhá a tak dál, posunuté jen podle `headingTop`.
+
+
+Odkazy zapsané jménem
+---------------------
+
+Adresy, na které články často odkazují, nemusí autoři vypisovat. Napíšou jen jméno v hranatých závorkách a adresu k němu doplní vaše funkce:
+
+```php
+$texy->config->linkResolver = fn(string $name) => match ($name) {
+	'obchod' => 'https://example.com/susarna',
+	'wiki' => 'https://cs.wikipedia.org/wiki/%s',  // %s zastupuje text odkazu
+	default => null,
+};
+```
+
+```texy
+"Sušárnu":[obchod] jsme koupili levně a sušíme v ní "švestky":[wiki].
+```
+
+```html
+<p><a href="https://example.com/susarna">Sušárnu</a> jsme koupili levně a
+sušíme v ní <a href="https://cs.wikipedia.org/wiki/%C5%A1vestky">švestky</a>.</p>
+```
+
+Texy se funkce zeptá jednou za každý odkaz, jehož jméno článek sám nedefinuje. Definice se stejným jménem napsaná přímo v článku tedy má přednost. Funkce dostane jméno tak, jak ho autor napsal, i s případnou kotvou `#sekce`. Vrátí adresu, nebo `null`, když jméno nezná, a adresou pak zůstane samotné jméno. Vrácená adresa projde kontrolou [povolených adres |#Povolené adresy] jako každá jiná.
+
+Jako druhý parametr dostane funkce uzel odkazu `Texy\Nodes\LinkNode` a smí ho upravit, třeba mu změnit text v `$link->content`. Odkaz zapsaný jen jménem, `[stranka]`, poznáte podle `$link->isBareRef`. Obrázky se takhle doplnit nedají: obrázek definuje autor přímo v článku, `[*logo*]: logo.png 100x50 .(Logo blogu)`, nebo mu adresu nastaví váš [průchod |custom-handlers#Úprava dokumentu] nad uzly `ImageNode`.
+
+V syntaxi Texy může být odkazem i zvýrazněný text, třeba `**recept**:https://example.com`. Pokud to nechcete, nastavte `$texy->allowedSyntax['phrase/link'] = false` a ze zvýraznění odkaz nevznikne. Pozor, tím vypnete všechny odkazy zapsané na text, tedy i `"text":adresa`, `[text|adresa]`, `[text](adresa)` a `slovo:[adresa]`. Zůstanou jen adresy a e-maily napsané přímo v textu.
+
+
+Emotikony
+---------
+
+Emotikony jsou ve výchozím stavu vypnuté. Po zapnutí Texy nahradí `:-)` znakem 🙂 a podobně:
+
+```php
+$texy->allowedSyntax['emoticon'] = true;
+$texy->config->emoticons[':-*'] = '😘';   // přidat vlastní
+```
+
+Výchozí sada je `:-)`, `:-(`, `;-)`, `:-D`, `8-O`, `8-)`, `:-?`, `:-x`, `:-P` a `:-|`. S nastavením `$texy->htmlOutput->emoticonClass` dostane každý emotikon obal `<span>` s touto třídou.
+
+
+Seznamy
+-------
+
+Položky odrážkových seznamů začínají znakem `*`, `-` nebo `+`, položky číslovaných `1.`, `1)`, `I.`, `I)`, `a)` nebo `A)`. Tyto znaky jsou pevné, jednotlivé druhy číslování ale můžete vypnout jako zápisy:
+
+```php
+$texy->allowedSyntax['list/decimal'] = false;  // 1. a 1)
+$texy->allowedSyntax['list/roman'] = false;    // I. a I)
+$texy->allowedSyntax['list/alpha'] = false;    // a) a A)
+```
+
+Vypnutá značka zůstane obyčejným textem. Výjimkou jsou `I)`, `V)` a `X)`, které se s vypnutými římskými číslicemi čtou jako písmena, takže řádky `I) …` a `J) …` vytvoří seznam označený písmeny od I.
+
+
+Direktivy
+---------
+
+Zápis `{{jméno: hodnota}}` v textu je direktiva, kterou obslouží váš kód. Jak na to, popisuje stránka [Úprava chování prvků |custom-handlers#Direktivy].
+
+{{maintitle: Konfigurace Texy: Markdown, HTML výstup a bezpečný režim}}
+{{description: Všechna nastavení Texy na jednom místě: typografie a nadpisy pro Markdown i syntaxi Texy, podoba HTML, povolené značky a adresy a bezpečný režim pro komentáře.}}

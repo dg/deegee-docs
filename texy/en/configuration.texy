@@ -2,721 +2,556 @@ Configuration
 *************
 
 .[perex]
-A complete guide to configuring Texy. Learn how to control all modules, set up security, and customize Texy to your needs.
+Where links and images point, what the HTML output looks like, which typography applies, what visitors may write in comments, and which Markdown and Texy syntaxes are enabled. Here you'll find every setting and its default value.
 
-Texy is configured using **public properties** of the main `Texy\Texy` class and its **modules**. Each module is responsible for processing a specific part of the syntax (images, links, headings...).
-
-Basic approach:
+Everything is set through public properties of objects. For the blog from the [introduction |@home], you prepare them once, in one place, and then convert every article with them:
 
 ```php
 $texy = new Texy\Texy;
+$texy->config->headingTop = 2;
+$texy->htmlOutput->imageBaseUrl = '/images/articles/';
 
-// Configuration of the main class
-$texy->allowedTags = Texy\Texy::NONE;
-
-// Configuration of a module
-$texy->imageModule->root = '/images/';
+$markdown = Texy\Markdown\Markdown::gfm(
+	config: $texy->config,
+	htmlOutput: $texy->htmlOutput,
+	htmlPolicy: $texy->htmlPolicy,
+);
+$html = $markdown->toHtml($text);  // $text is an article written in Markdown
 ```
 
+The settings are split into several objects, according to what they affect:
 
-Texy\Texy Class .[#texy-class]
-==============================
+- `$texy->config` decides what the text means: typography, hyphenation, headings, and for Texy syntax also how its syntaxes are read
+- `$texy->htmlOutput` decides what the resulting HTML looks like: image and link URLs, tags, classes and indentation
+- `$texy->htmlPolicy` and `$texy->urlPolicy` guard what is allowed: HTML tags, classes, styles and URLs
+- `$texy->allowedSyntax` turns individual syntaxes on and off
 
-The main class contains global settings and properties affecting the entire processing.
+Markdown has the same objects. When you pass it the objects from `$texy` while creating it, as in the example above, both languages share them: you write a setting once and it applies to articles in Markdown and in Texy syntax alike, including any later change. Only `allowedSyntax` is separate for each language, because each has different syntaxes. The objects themselves cannot be replaced (`$texy->config = …` throws an error); you only change their values.
 
+That is why the page has three parts: the [engine settings |#Engine], which apply to both languages, [Markdown |#Markdown] and [Texy syntax |#Texy Syntax]. Coming from version 3? The page [Upgrading from Texy 3 |upgrading] shows where the old settings moved.
 
-Allowed Syntax ($allowed) .{toc: $allowed}
-------------------------------------------
 
-The `$allowed` array controls which parts of Texy syntax are active:
+Engine
+======
 
-```php
-// Default: all syntax allowed except emoticons and the ins/del/sup/sub phrases
-$texy->allowed['image'] = true;
-$texy->allowed['emoticon'] = false;
+The settings in this part apply equally to Markdown and to Texy syntax, provided Markdown shares the engine objects as shown at the top of the page.
 
-// Disable images
-$texy->allowed['image'] = false;
 
-// Disable HTML tags in input
-$texy->allowed['html/tag'] = false;
-$texy->allowed['html/comment'] = false;
-
-// Disable various types of links
-$texy->allowed['link/reference'] = false;
-$texy->allowed['link/email'] = false;
-$texy->allowed['link/url'] = false;
-```
-
-**Complete list of syntax features:**
-
-|---
-| Key | Default | Description
-|---
-| `image` | `true` | Images `[* img.jpg *]`
-| `figure` | `true` | Images with caption
-| `link/reference` | `true` | References `[ref]`
-| `link/email` | `true` | Email addresses
-| `link/url` | `true` | Automatic URLs
-| `link/definition` | `true` | Reference definitions
-| `heading/underlined` | `true` | Underlined headings
-| `heading/surrounded` | `true` | Surrounded headings
-| `horizline` | `true` | Horizontal lines
-| `blockquote` | `true` | Quotes
-| `list` | `true` | Lists
-| `list/definition` | `true` | Definition lists
-| `table` | `true` | Tables
-| `phrase/strong` | `true` | Bold text `**text**`
-| `phrase/em` | `true` | Italic `//text//`
-| `phrase/em-alt` | `true` | Italic `*text*`
-| `phrase/code` | `true` | Code ```text```
-| `phrase/ins` | `false` | Inserted text `++text++`
-| `phrase/del` | `false` | Deleted text `--text--`
-| `phrase/sup` | `false` | Superscript `^^text^^`
-| `phrase/sub` | `false` | Subscript `__text__`
-| `html/tag` | `true` | HTML tags in input
-| `html/comment` | `true` | HTML comments
-| `emoticon` | `false` | Emoticons `:-)`, `:-(`
-| `blocks` | `true` | Blocks `/-- \--`
-| `typography` | `true` | Typographic adjustments
-| `longwords` | `true` | Breaking long words
-
-
-Allowed HTML Tags ($allowedTags) .{toc: $allowedTags}
------------------------------------------------------
-
-Controls which HTML tags are allowed in output (and input):
-
-```php
-// The default is a whitelist of all valid HTML5 tags; Texy::ALL permits any tag
-$texy->allowedTags = Texy\Texy::ALL;
-
-// Disable all HTML tags
-$texy->allowedTags = Texy\Texy::NONE;
-
-// Allow only specific tags
-$texy->allowedTags = [
-	'strong' => [],  // <strong> without attributes
-	'a' => ['href', 'title'],  // <a> with attributes
-	'img' => Texy\Texy::ALL,  // <img> with any attributes
-];
-```
-
-**Formats:**
-- `Texy::ALL` - all tags allowed
-- `Texy::NONE` - no tags allowed
-- Array - allowed tags as keys, allowed attributes as values
-
-
-Allowed CSS Classes ($allowedClasses) .{toc: $allowedClasses}
--------------------------------------------------------------
-
-Controls which CSS classes and IDs can be used:
-
-```php
-// Default: all classes and IDs allowed
-$texy->allowedClasses = Texy\Texy::ALL;
-
-// Disable classes and IDs
-$texy->allowedClasses = Texy\Texy::NONE;
-
-// Allow specific classes and IDs
-$texy->allowedClasses = [
-	'highlight',
-	'important',
-	'#main',  // IDs start with #
-	'#sidebar',
-];
-```
-
-Usage:
-```texy
-Text with class .[highlight]
-
-Text with ID .[#main]
-```
-
-
-Allowed CSS Styles ($allowedStyles) .{toc: $allowedStyles}
-----------------------------------------------------------
-
-Controls which inline CSS properties can be used:
-
-```php
-// Default: all styles allowed
-$texy->allowedStyles = Texy\Texy::ALL;
-
-// Disable inline styles
-$texy->allowedStyles = Texy\Texy::NONE;
-
-// Allow specific CSS properties
-$texy->allowedStyles = [
-	'color',
-	'background-color',
-	'font-size',
-];
-```
-
-Usage:
-```texy
-Text with color .{color: red}
-```
-
-
-CSS Classes for Alignment ($alignClasses) .{toc: $alignClasses}
----------------------------------------------------------------
-
-As an alternative to inline styles `style="text-align:left"`, you can use CSS classes:
-
-```php
-// Default: all values null (uses inline styles)
-$texy->alignClasses = [
-	'left' => null,
-	'right' => null,
-	'center' => null,
-	'justify' => null,
-	'top' => null,
-	'middle' => null,
-	'bottom' => null,
-];
-
-// Set classes
-$texy->alignClasses['left'] = 'text-left';
-$texy->alignClasses['right'] = 'text-right';
-$texy->alignClasses['center'] = 'text-center';
-```
-
-Usage:
-```texy
-Text aligned to the left .<
-
-Text aligned to the right .>
-```
-
-With `alignClasses` set, it generates `<p class="text-left">` instead of `<p style="text-align:left">`.
-
-
-Additional Properties
----------------------
-
-```php
-// Merge lines into paragraphs (default: true)
-$texy->mergeLines = true;
-
-// Tab width (default: 8)
-$texy->tabWidth = 8;
-
-// Obfuscate emails from bots (default: true)
-$texy->obfuscateEmail = true;
-
-// Remove soft hyphens (default: true)
-$texy->removeSoftHyphens = true;
-
-// Element for non-textual paragraphs (default: 'div')
-$texy->nontextParagraph = 'div';
-```
-
-
-Modules
-=======
-
-Each module processes a specific part of the syntax. Modules are accessible as public properties of the `Texy\Texy` class.
-
-
-HeadingModule
--------------
-
-Processes headings (both underlined and surrounded).
-
-```php
-// Top heading level (default: 1)
-$texy->headingModule->top = 1;  // <h1>
-
-// Generate automatic IDs (default: false)
-$texy->headingModule->generateID = true;
-
-// Prefix for generated IDs (default: 'toc-')
-$texy->headingModule->idPrefix = 'section-';
-
-// More characters = higher heading? (default: true)
-$texy->headingModule->moreMeansHigher = true;
-
-// Balancing mode (default: DYNAMIC)
-$texy->headingModule->balancing = Texy\Modules\HeadingModule::DYNAMIC;
-```
-
-After processing:
-
-```php
-// First heading (for <title>)
-echo $texy->headingModule->title;
-
-// Table of Contents
-print_r($texy->headingModule->TOC);
-```
-
-
-PhraseModule
-------------
-
-Processes inline formatting (bold, italic, links within text...).
-
-```php
-// HTML tags for individual phrases (default: see below)
-$texy->phraseModule->tags = [
-	'phrase/strong' => 'strong',
-	'phrase/em' => 'em',
-	'phrase/code' => 'code',
-	// ... more
-];
-
-// Allow links in phrases (default: true)
-$texy->phraseModule->linksAllowed = true;
-```
-
-
-LinkModule
+Typography
 ----------
 
-Processes links, references, and URLs.
+The [introduction |@home#Typography] shows what typography looks like. The language of the text, which tells Texy which quotation marks to use, defaults to `cs` (Czech):
 
 ```php
-// Root path for links (default: null)
-$texy->linkModule->root = '/articles/';
-
-// CSS class for image links (deprecated)
-$texy->linkModule->imageClass = 'image-link';
-
-// Always add rel="nofollow" (default: false)
-$texy->linkModule->forceNoFollow = false;
-
-// Shorten URLs to a more readable form (default: true)
-$texy->linkModule->shorten = true;
+$texy->config->locale = 'en';
 ```
 
-**References:**
+Texy knows `bg`, `cs`, `de`, `el`, `en`, `es`, `fr`, `hu`, `it`, `ja`, `pl`, `pt`, `ro`, `ru`, `sk`, `sl`, `tr` and `uk`. An unknown language throws `Texy\InvalidArgumentException` during conversion. To add another language, put it in the `locales` array. Its `quotes` key holds four quotation marks: the opening and closing primary ones, then the opening and closing nested ones.
 
 ```php
-// Add a reference
-$link = new Texy\Link('https://example.com');
-$link->modifier->title = 'Example page';
-$link->label = 'Example';
-$texy->linkModule->addReference('example', $link);
+$texy->config->locales['xx'] = ['quotes' => ["\u{00BB}", "\u{00AB}", "\u{203A}", "\u{2039}"]];
+$texy->config->locale = 'xx';
 ```
 
-Usage:
-```texy
-Link to [example]
-```
-
-
-ImageModule
------------
-
-Processes images.
+In Czech, Slovak and Polish, a one-letter preposition or conjunction must not be left at the end of a line, so Texy joins it to the following word with a non-breaking space. In Czech these are `k`, `s`, `v`, `z`, `o`, `u` and `i`, lowercase and uppercase, plus an uppercase `A`. The words are listed in the `oneLetterWords` key of the language's entry in the `locales` array, and a language without that key gets no non-breaking spaces. You can change the list, or add one to another language:
 
 ```php
-// Root path for images (default: 'images/')
-$texy->imageModule->root = '/assets/images/';
-
-// Root path for linked images (deprecated)
-$texy->imageModule->linkedRoot = '/assets/images/full/';
-
-// Physical path on disk (to determine dimensions)
-$texy->imageModule->fileRoot = __DIR__ . '/public/images/';
-
-// CSS class for floating images (default: null)
-$texy->imageModule->leftClass = 'float-left';
-$texy->imageModule->rightClass = 'float-right';
-
-// Default alternative text (deprecated)
-$texy->imageModule->defaultAlt = 'Image';
+$texy->config->locales['cs']['oneLetterWords'] .= 'a';  // also bind the Czech conjunction a
 ```
 
-**References:**
+Texy breaks long Czech and Slovak words by inserting soft hyphens, invisible characters where the browser may break the word. It splits words by Czech syllables, so it leaves text in any other language whole:
 
 ```php
-// Add a reference
-$image = new Texy\Image;
-$image->URL = 'photo.jpg';
-$image->modifier->title = 'Photo';
-$texy->imageModule->addReference('photo', $image);
+$texy->config->hyphenationWordLimit = 20;  // hyphenate words of 20 characters or more
 ```
 
-
-FigureModule
-------------
-
-Processes images with captions.
+You can turn off both typography and hyphenation:
 
 ```php
-// HTML element (default: 'div')
-$texy->figureModule->tagName = 'figure';
-
-// CSS class (default: 'figure')
-$texy->figureModule->class = 'photo-figure';
-
-// Classes for floating images (default: null)
-$texy->figureModule->leftClass = 'figure-left';
-$texy->figureModule->rightClass = 'figure-right';
-
-// Offset for width calculation (deprecated)
-$texy->figureModule->widthDelta = 20;
-
-// Require caption (deprecated)
-$texy->figureModule->requireCaption = true;
+$texy->config->typography = false;
+$texy->config->hyphenation = false;
 ```
 
 
-ListModule
-----------
+Headings
+--------
 
-Processes bulleted, numbered, and definition lists.
+A blog article sits below the page title, so its headings should start at `<h2>`. That is what `headingTop` takes care of:
 
 ```php
-// Patterns for list bullets (default: see source code)
-$texy->listModule->bullets = [
-	'*' => ['\*[\ \t]', 0, ''],
-	'-' => ['[\x{2013}-](?![>-])', 0, ''],
-	// ... more
-];
+$texy->config->headingTop = 2;           // the top heading becomes <h2>, default 1
+$texy->config->headingIds = true;        // every heading gets an id, default false
+$texy->config->headingIdPrefix = 'toc-'; // prefix of the generated ids
 ```
 
+The heading `# How We Dried Plums` then becomes `<h2 id="toc-how-we-dried-plums">` and `## Harvest` becomes `<h3 id="toc-harvest">`. A heading that would end up deeper than `<h6>` after the shift stays `<h6>`.
 
-TableModule
------------
+Texy syntax can also balance headings, which means it works out by itself which heading in the article is the most important. [Heading Balancing |#Heading Balancing] explains how.
 
-Processes tables.
+To build a table of contents or the page's `<title>`, read the headings from the document. Instead of `toHtml()`, convert the text in two steps so you can get at the document:
 
 ```php
-// CSS classes for rows (default: null)
-$texy->tableModule->oddClass = 'odd';
-$texy->tableModule->evenClass = 'even';
-```
-
-*Note: `oddClass` and `evenClass` are deprecated.*
-
-
-HorizLineModule
----------------
-
-Processes horizontal lines.
-
-```php
-// CSS classes by type (default: null)
-$texy->horizLineModule->classes = [
-	'-' => 'hr-line',
-	'*' => 'hr-star',
-];
-```
-
-
-TypographyModule
-----------------
-
-Processes typographic adjustments.
-
-```php
-// Locale (default: 'cs')
-$texy->typographyModule->locale = 'en';
-```
-
-**Supported locales:**
-- `cs` - Czech quotes „text“ and ‚text‘
-- `en` - English quotes “text” and ‘text’
-- `fr` - French quotes «text» and ‹text›
-- `de` - German quotes „text“ and ‚text‘
-- `pl` - Polish quotes „text” and ‚text’
-
-
-LongWordsModule
----------------
-
-Breaks long words using `&shy;`.
-
-```php
-// Maximum word length (default: 20)
-$texy->longWordsModule->wordLimit = 25;
-```
-
-
-EmoticonModule
---------------
-
-Replaces emoticons with images or Unicode characters.
-
-```php
-// CSS class (default: null)
-$texy->emoticonModule->class = 'emoji';
-
-// Path to images (deprecated)
-$texy->emoticonModule->root = '/images/smilies/';
-$texy->emoticonModule->fileRoot = __DIR__ . '/public/smilies/';
-
-// Emoticon definitions (default: basic set)
-$texy->emoticonModule->icons = [
-	':-)' => '🙂',
-	':-(' => '☹',
-	';-)' => '😉',
-	// ... or paths to images
-	':cool:' => 'cool.gif',
-];
-```
-
-
-HtmlModule
-----------
-
-Processes HTML tags and comments in the input text.
-
-```php
-// Display HTML comments in output (default: true)
-$texy->htmlModule->passComment = true;
-```
-
-
-HtmlOutputModule
-----------------
-
-Formats the output HTML.
-
-```php
-// Format output with indentation (default: true)
-$texy->htmlOutputModule->indent = true;
-
-// Base indentation level (default: 0)
-$texy->htmlOutputModule->baseIndent = 0;
-
-// Maximum line width (default: 80)
-$texy->htmlOutputModule->lineWrap = 100;
-
-// Preserve whitespace in these elements (default: list shown)
-$texy->htmlOutputModule->preserveSpaces = [
-	'textarea', 'pre', 'script', 'code', 'samp', 'kbd',
-];
-```
-
-
-ScriptModule
-------------
-
-Processes `{{macro}}` calls.
-
-```php
-// Argument separator (default: ',')
-$texy->scriptModule->separator = ';';
-```
-
-
-Texy\Configurator Class .{toc: Texy\Configurator}
-=================================================
-
-Ready-made configuration sets for common use cases.
-
-
-safeMode() - Safe Mode .{toc: safeMode()}
------------------------------------------
-
-Configuration for processing **untrusted content** from users.
-
-```php
-Texy\Configurator::safeMode($texy);
-```
-
-**What it does:**
-- Disables classes and IDs (`$allowedClasses = NONE`)
-- Disables inline styles (`$allowedStyles = NONE`)
-- Allows only safe HTML tags:
-
-```php
-[
-	'a' => ['href', 'title'],
-	'abbr' => ['title'],
-	'b' => [],
-	'br' => [],
-	'cite' => [],
-	'code' => [],
-	'em' => [],
-	'i' => [],
-	'strong' => [],
-	'sub' => [],
-	'sup' => [],
-	'q' => [],
-	'small' => [],
-]
-```
-
-- Filters URL schemes (only `http:`, `https:`, `ftp:`, `mailto:`)
-- Disables images
-- Disables reference definitions
-- Disables HTML comments
-- Adds `rel="nofollow"` to all links
-
-
-disableLinks() - Disable Links .{toc: disableLinks()}
------------------------------------------------------
-
-Disables all types of links.
-
-```php
-Texy\Configurator::disableLinks($texy);
-```
-
-**What it does:**
-- Disables all types of links (`link/reference`, `link/email`, `link/url`, `link/definition`)
-- Disables links in phrases (`phraseModule->linksAllowed = false`)
-- Removes `<a>` from allowed tags
-
-
-disableImages() - Disable Images .{toc: disableImages()}
---------------------------------------------------------
-
-Disables all types of images.
-
-```php
-Texy\Configurator::disableImages($texy);
-```
-
-**What it does:**
-- Disables images (`image`, `figure`, `image/definition`)
-- Removes `<img>`, `<object>`, `<embed>`, `<applet>` from allowed tags
-
-
-Security
-========
-
-Texy takes security seriously, but its protections against common attacks are activated by safe mode - turn it on with `Configurator::safeMode()` whenever you process untrusted input.
-
-
-Protection Against XSS
-----------------------
-
-Cross-Site Scripting (XSS) is an attack where an attacker injects malicious JavaScript into a page.
-
-**Examples of attacks that safe mode blocks:**
-
-```texy
-Attack attempt: <script>alert('XSS')</script>
-
-Attack attempt: <img src=x onerror="alert('XSS')">
-
-Attack attempt: "click":javascript:alert('XSS')
-
-Attack attempt: [* image.jpg onload="alert('XSS')" *]
-```
-
-In safe mode, Texy:
-- **Validates HTML** - removes disallowed tags and attributes
-- **Filters URLs** - allows only safe schemes (`http:`, `https:`, `mailto:`, `ftp:`)
-- **Escapes content** - properly escapes text in attributes
-- **Sanitizes attributes** - removes event handlers (`onclick`, `onerror`, ...)
-
-```php
-$texy = new Texy\Texy;
-Texy\Configurator::safeMode($texy);
-
-$input = '<script>alert("XSS")</script>';
-$output = $texy->process($input);
-
-// Output: empty (script tag removed)
-```
-
-
-URL Validation
---------------
-
-Texy checks URLs in all links and images:
-
-```php
-$texy = new Texy\Texy;
-
-// Set allowed schemes (default in safeMode)
-$texy->urlSchemeFilters[Texy\Texy::FILTER_ANCHOR] =
-	'#https?:|ftp:|mailto:#Ai';
-$texy->urlSchemeFilters[Texy\Texy::FILTER_IMAGE] =
-	'#https?:#Ai';
-```
-
-**Examples of blocked URLs:**
-
-```texy
-"attack":javascript:alert('XSS')  // blocked
-"attack":data:text/html,<script>  // blocked
-[* javascript:alert() *]  // blocked
-```
-
-
-Filtering HTML Tags
--------------------
-
-Control via `$allowedTags`:
-
-```php
-$texy = new Texy\Texy;
-
-// Allow only safe tags
-$texy->allowedTags = [
-	'p' => [],
-	'strong' => [],
-	'em' => [],
-	'a' => ['href', 'title'],  // only these attributes
-];
-
-$input = '<p>Text <script>alert()</script></p>';
-$output = $texy->process($input);
-
-// Output: <p>Text alert()</p>
-// (script tag removed)
-```
-
-
-Practical Example
------------------
-
-```php
-function processComment(string $userInput): string
-{
-	$texy = new Texy\Texy;
-
-	// Safe mode
-	Texy\Configurator::safeMode($texy);
-
-	// Additional restrictions
-	$texy->allowed['link/url'] = false;  // disable auto-links
-	$texy->allowed['html/tag'] = false;  // disable HTML
-
-	// Process
-	return $texy->process($userInput);
+$document = $markdown->parse($text);
+$markdown->transform($document);
+
+foreach ($document->find(Texy\Nodes\HeadingNode::class) as $heading) {
+	echo $heading->level, ' ', $heading->getTitle(), ' ', $heading->id, "\n";
 }
 
-// Usage
-$comment = $_POST['comment'];
-$html = processComment($comment);
-echo $html;  // safe output
+$html = $markdown->renderHtml($document);
 ```
 
+```
+2 How We Dried Plums toc-how-we-dried-plums
+3 Harvest toc-harvest
+3 Drying toc-drying
+```
 
-Best Practices
---------------
+`parse()` parses the text, `transform()` works out the heading levels and ids among other things, and `renderHtml()` creates the HTML from the document, the same HTML `toHtml()` would return. The page title is `$document->findFirst(Texy\Nodes\HeadingNode::class)?->getTitle()`. For Texy syntax, you call the same methods on `$texy`. What exactly happens in each step is described in [Architecture and Principles |architecture].
 
-1. **Always use safeMode()** for user content
-2. **Validate input** before passing it to Texy (length, format)
-3. **Limit HTML tags** as needed
-4. **Check output** - even though Texy is safe, double-checking never hurts
-5. **Log suspicious attempts** - can help you identify attackers
+
+Image and Link Paths
+--------------------
+
+The author writes just `dryer.jpg` or `articles/harvest` in the article, and Texy puts a prefix in front of the relative URL:
 
 ```php
-$texy = new Texy\Texy;
-Texy\Configurator::safeMode($texy);
-
-// Logging
-$texy->addHandler('htmlTag', function($invocation, $el, $isStart) {
-	if ($el->getName() === 'script') {
-		error_log('XSS attempt detected!');
-	}
-	return $invocation->proceed();
-});
+$texy->htmlOutput->imageBaseUrl = '/images/articles/';  // default null, no prefix
+$texy->htmlOutput->linkBaseUrl = '/blog/';              // default null, no prefix
 ```
 
-{{maintitle: Texy Configuration: Modules, Security and Settings}}
-{{description: A complete guide to configuring Texy in PHP: control all modules, set up security for untrusted input with safe mode and customize Texy to your needs.}}
+So `dryer.jpg` becomes `/images/articles/dryer.jpg` and a link to `articles/harvest` becomes `/blog/articles/harvest`. URLs that start with a slash or with a scheme such as `https:` or `mailto:`, and links to an anchor `#section`, stay exactly as the author wrote them.
+
+When you tell Texy where the images are on disk, it finds out their dimensions and adds them to the HTML. The browser can then lay out the page before the images load:
+
+```php
+$texy->htmlOutput->imageBaseUrl = '/images/';
+$texy->htmlOutput->imageBasePath = __DIR__ . '/www/images';
+```
+
+```html
+<img src="/images/dryer.png" alt="Dryer" width="300" height="200">
+```
+
+Dimensions the author writes explicitly take precedence.
+
+
+Links
+-----
+
+```php
+$texy->htmlOutput->linkNoFollow = false;   // rel="nofollow" on absolute links
+$texy->htmlOutput->obfuscateEmail = true;  // hide email addresses from bots
+$texy->htmlOutput->shortenUrls = true;     // display long URLs shortened
+```
+
+With `linkNoFollow`, links to absolute URLs, that is, to other websites, get `rel="nofollow"`. Links within your site, such as `/contact`, do not.
+
+`obfuscateEmail` inserts an HTML comment into the displayed address, so `jane@example.com` looks the same to the reader, but a simple bot harvesting addresses does not recognize it. `shortenUrls` shortens a long URL displayed as a link in the text to something like `https://example.com/…s/and/apples`. Both settings apply only to Texy syntax; Markdown displays URLs exactly as the author wrote them.
+
+
+Images
+------
+
+An image with a caption below it is written in Texy syntax and turns into semantic HTML5. This one is also aligned to the right:
+
+```texy
+[* dryer.jpg .(Dryer in the attic) >] *** Photo: Jane Smith
+```
+
+```html
+<figure style="float:right"><img src="dryer.jpg" alt="Dryer in the attic">
+	<figcaption>Photo: Jane Smith</figcaption>
+</figure>
+```
+
+By default, alignment to the left or right is an inline `float` style, both for a plain image and for an image with a caption. If your CSS already has classes for it, assign them:
+
+```php
+$texy->htmlOutput->floatClasses['left'] = 'left';
+$texy->htmlOutput->floatClasses['right'] = 'right';
+```
+
+If your templates expect different HTML, change the tag and add a class as well. With a tag other than `figure`, the caption goes into a `<p>`:
+
+```php
+$texy->htmlOutput->figureTag = 'div';     // default 'figure'
+$texy->htmlOutput->figureClass = 'figure'; // default null, no class
+```
+
+```html
+<div class="figure right"><img src="dryer.jpg" alt="Dryer in the attic">
+	<p>Photo: Jane Smith</p>
+</div>
+```
+
+An image that stands alone on a line in Texy syntax gets the `figureTag` even without a caption. A paragraph with several images, and in Markdown even with a single one, is wrapped not in `<p>` but in `<div>`. You set a different tag in `imageParagraphTag`:
+
+```php
+$texy->htmlOutput->imageParagraphTag = 'p';  // default 'div'
+```
+
+
+Alignment
+---------
+
+Alignment modifiers (`.<`, `.>`, `.<>`, `.=`, and in table cells also the vertical `.^`, `.-`, `._`) as well as column alignment of Markdown tables produce an inline style by default, such as `style="text-align:center"`. If your CSS already has classes for it, assign them:
+
+```php
+$texy->htmlOutput->textAlignClasses['left'] = 'text-left';
+$texy->htmlOutput->textAlignClasses['center'] = 'text-center';
+$texy->htmlOutput->verticalAlignClasses['top'] = 'align-top';
+```
+
+The keys of `textAlignClasses` are `left`, `right`, `center` and `justify`; the keys of `verticalAlignClasses` are `top`, `middle` and `bottom`. An alignment without a class stays an inline style.
+
+
+Element Tags and Classes
+------------------------
+
+```php
+$g = $texy->htmlOutput;
+$g->phraseTags['strong'] = 'b';           // bold text as <b> instead of <strong>
+$g->horizontalRuleClasses['-'] = 'rule';  // class of a horizontal rule, by the character it is written with
+$g->emoticonClass = null;                 // class of the <span> around emoticons
+$g->passHtmlComments = true;              // keep HTML comments from the text in the output
+```
+
+`phraseTags` decides which tag each kind of emphasis gets. The keys name the meaning, not the syntax, so they apply to both languages: `strong` (bold), `emphasis` (italic, whether written as `*…*`, `//…//` or `_…_`), `inserted`, `deleted`, `superscript`, `subscript`, `span`, `abbreviation`, `quote`, and `code` for inline code. A horizontal rule written with hyphens `---` has the key `-`, one written with asterisks `***` the key `*`, in both languages. Underscores `___` in Markdown have the key `_`.
+
+
+HTML Code Formatting
+--------------------
+
+Texy prints the HTML indented and wrapped so that it is easy to read:
+
+```php
+$g = $texy->htmlOutput;
+$g->indent = true;       // indent nested blocks
+$g->baseIndent = 0;      // starting indentation level, for HTML inserted into an indented template
+$g->lineWrap = 80;       // wrap lines longer than 80 characters, 0 = no wrapping
+$g->preserveSpaces = ['textarea', 'pre', 'script', 'code', 'samp', 'kbd'];  // tags inside which whitespace is left alone
+```
+
+
+Allowed HTML Tags, Classes and Styles
+-------------------------------------
+
+Three lists on `$texy->htmlPolicy` decide which parts of the HTML and of modifiers make it into the output. The value `true` allows everything, `false` nothing.
+
+```php
+$texy->htmlPolicy->allowedTags = [
+	'b' => [],            // <b> without attributes
+	'a' => ['href'],      // <a> with the href attribute only
+	'img' => true,        // <img> with any attributes
+];
+```
+
+The default list of tags contains the common HTML5 tags, each with all its attributes. The key `'*'` lists the attributes allowed on every tag. A tag missing from the list is displayed as text in the output, and an attribute that is not allowed disappears. This holds for HTML written in Texy syntax and in Markdown alike:
+
+```texy
+<b class="x">bold</b> <a href="https://example.com" onclick="x()">link</a> <i>italic</i>
+```
+
+```html
+<p><b>bold</b> <a href="https://example.com">link</a>
+&lt;i&gt;italic&lt;/i&gt;</p>
+```
+
+Tag and attribute names are compared case-insensitively, just as in HTML. A tag that HTML does not define, such as `<foo-bar>`, is displayed as text by default. It gets through only with `allowedTags = true`.
+
+Classes and styles coming from Texy syntax modifiers are guarded by two more lists. IDs go into the class list with a leading hash:
+
+```php
+$texy->htmlPolicy->allowedClasses = ['photo', '#main'];  // default true
+$texy->htmlPolicy->allowedStyles = ['color'];            // default true
+```
+
+Then `.[photo]` produces `class="photo"`, and `.[ad]` is dropped. The `class` and `style` attributes in HTML written directly into the text are not guarded by these lists; only `allowedTags` decides about them.
+
+Texy 3 checked attributes against the HTML 4 definition and dropped every one that did not belong to the tag. Texy 4 lets through whatever `allowedTags` allows, because HTML5 has no fixed list of attributes and `data-*` or `aria-*` attributes would otherwise have to be listed one by one. If you want to restrict attributes, list them.
+
+
+Allowed URLs
+------------
+
+`$texy->urlPolicy` restricts which URL schemes links and images may point to. The value is a regular expression; `null` means no restriction, which is the default:
+
+```php
+$texy->urlPolicy->linkPattern = '~https?:|ftp:|mailto:~A';
+$texy->urlPolicy->imagePattern = '~https?:~A';
+```
+
+Only URLs with a scheme are checked. Relative URLs such as `articles/harvest` always pass. A link to a URL that is not allowed is not created, and only its text remains. When an image is rejected, Markdown keeps its description, while Texy syntax keeps the whole image markup as text.
+
+`urlPolicy` belongs to `htmlPolicy`, which uses it to check URLs in HTML tags. So passing `htmlPolicy` to Markdown is enough, and the `urlPolicy` comes along with it. If you pass both, it must be exactly the `urlPolicy` that `htmlPolicy` uses; otherwise Markdown throws `Texy\InvalidArgumentException`.
+
+
+Safe Mode
+---------
+
+Anyone can post comments under an article. Turning on safe mode takes a single call. For Markdown:
+
+```php
+$comments = Texy\Markdown\Markdown::gfm(config: $texy->config);
+Texy\Markdown\Configurator::safeMode($comments);
+$html = $comments->toHtml($comment);
+```
+
+For Texy syntax:
+
+```php
+$comments = new Texy\Texy;
+Texy\Configurator::safeMode($comments);
+$html = $comments->toHtml($comment);
+```
+
+Create a separate object for comments, not the one you use for articles. Safe mode changes the settings the language works with, and if comments shared them with articles, it would restrict the articles too. You can share only `config`, which safe mode does not touch. Comments in Markdown then get the same typography as articles.
+
+Safe mode:
+
+- forbids classes, IDs and inline styles from modifiers (sets `allowedClasses` and `allowedStyles` to `false`)
+- allows only safe HTML tags: `a` with the `href` and `title` attributes, `abbr` with `title`, `b`, `br`, `cite`, `code`, `em`, `i`, `strong`, `sub`, `sup`, `q`, `small`, and the attributes `title`, `lang` and `dir` on all of them
+- allows links only to `http:`, `https:`, `ftp:` and `mailto:`, images only to `http:` and `https:`
+- adds `rel="nofollow"` to links to other websites
+- in Markdown, turns off HTML comments in the output; in Texy syntax, turns off HTML comments, link definitions and images
+
+So in a comment, both languages let `<b>` through as bold text and display `<script>` as text:
+
+```
+Great recipe! <script>alert(1)</script> <b>Thanks!</b>
+```
+
+```html
+<p>Great recipe! &lt;script&gt;alert(1)&lt;/script&gt; <b>Thanks!</b></p>
+```
+
+An image in a Markdown comment is displayed only when it points to `http:` or `https:`. An image with any other URL, such as `javascript:`, leaves only its description. In Texy syntax, images are turned off in safe mode, and if you want them in comments, turn them on with the `images` parameter. The same URL restriction applies to them, and image definitions stay turned off:
+
+```php
+Texy\Configurator::safeMode($comments, images: true);
+```
+
+For Texy syntax there are two more ready-made settings:
+
+- `Texy\Configurator::disableImages($texy)` turns off all image syntaxes and removes `img`, `object`, `embed` and `applet` from the allowed tags
+- `Texy\Configurator::disableLinks($texy)` turns off links, email addresses and link definitions, and removes the `a` tag
+
+
+Markdown
+========
+
+`Texy\Markdown\Markdown` reads Markdown according to the CommonMark specification. The GitHub Flavored Markdown extensions (tables, task lists, strikethrough, URLs without angle brackets and the filter for dangerous tags) are turned on by a static factory:
+
+```php
+$markdown = Texy\Markdown\Markdown::gfm();   // CommonMark and all GFM extensions
+$markdown = new Texy\Markdown\Markdown;      // CommonMark only
+```
+
+Both the constructor and `gfm()` accept the same settings objects: `config`, `htmlOutput`, `htmlPolicy` and `urlPolicy`. When you pass them from `$texy`, as shown [at the top of the page |#Configuration], everything in the [Engine |#Engine] part applies to Markdown. When you don't, Markdown creates its own with default values, except that it sets typography to English and turns hyphenation off. You then find the same objects at `$markdown->config`, `$markdown->htmlOutput` and so on:
+
+```php
+$markdown = Texy\Markdown\Markdown::gfm();
+$markdown->config->locale = 'de';
+```
+
+You can also pass only some of the objects, for example only `config`, when Markdown should take over typography and headings but you want to set up the HTML differently.
+
+Each syntax can be turned on or off separately in the `allowedSyntax` array, for example when you don't want tables or raw HTML in articles:
+
+```php
+use Texy\Markdown\Syntax;
+
+$markdown->allowedSyntax[Syntax::Table] = false;
+$markdown->allowedSyntax[Syntax::HtmlBlock] = false;
+$markdown->allowedSyntax[Syntax::HtmlInline] = false;
+```
+
+|---
+| Constant | Syntax
+|---
+| `Syntax::HeadingAtx` | heading `# Heading`
+| `Syntax::HeadingSetext` | heading underlined with `===` or `---`
+| `Syntax::BlockQuote` | block quote `>`
+| `Syntax::List` | lists
+| `Syntax::FencedCode` | code block between <code>&#96;&#96;&#96;</code> or `~~~`
+| `Syntax::IndentedCode` | code block indented by four spaces
+| `Syntax::ThematicBreak` | horizontal rule
+| `Syntax::HtmlBlock` | block of raw HTML
+| `Syntax::HtmlInline` | HTML tag in text
+| `Syntax::LinkDefinition` | link definition `[name]: url`
+| `Syntax::Link` | link `[text](url)`
+| `Syntax::Image` | image `![description](url)`
+| `Syntax::Delimiter` | emphasis `*italic*`, `**bold**` and the same with `_`
+| `Syntax::Autolink` | URL in angle brackets
+| `Syntax::AutolinkEmail` | email in angle brackets
+| `Syntax::CodeSpan` | inline code
+| `Syntax::Escape` | backslash before a special character
+| `Syntax::Entity` | HTML entities such as `&amp;`
+| `Syntax::HardBreak` | line break with two spaces
+| `Syntax::EscapedBreak` | line break with a backslash
+| `Syntax::SoftBreak` | ordinary line end inside a paragraph
+| `Syntax::Table` | tables (GFM)
+| `Syntax::TaskList` | task lists (GFM)
+| `Syntax::Strikethrough` | strikethrough text `~~` (GFM)
+| `Syntax::AutolinkExtended` | URLs without angle brackets (GFM)
+| `Syntax::TagFilter` | defusing dangerous tags such as `<script>` (GFM)
+
+Markdown has neither images with captions nor emoticons, so the `figureTag`, `figureClass` and `emoticonClass` settings do not affect it. An image standing alone in a paragraph is wrapped in the tag from `imageParagraphTag`, `<div>` by default.
+
+
+Texy Syntax
+===========
+
+
+Which Syntaxes Are Enabled
+--------------------------
+
+The `$texy->allowedSyntax` array turns individual Texy syntaxes on and off. The names are also available as constants of the `Texy\Syntax` class:
+
+```php
+$texy->allowedSyntax['image'] = false;          // no images
+$texy->allowedSyntax['phrase/ins'] = true;      // turn on ++inserted text++
+$texy->allowedSyntax[Texy\Syntax::Emoticon] = true;
+```
+
+The array is read once at the start of a conversion; changing it during the conversion has no effect.
+
+|---
+| Key | Default | Syntax
+|---
+| `phrase/strong` | on | bold `**text**`
+| `phrase/em` | on | italic `//text//`
+| `phrase/em-alt` | on | italic `*text*`
+| `phrase/strong+em` | on | bold italic `***text***`
+| `phrase/code` | on | code <code>&#96;text&#96;</code>
+| `phrase/notexy` | on | text without formatting `''text''`
+| `phrase/span`, `phrase/span-alt` | on | `"text .[class]"` and `~text .[class]~`
+| `phrase/quote` | on | inline quotation `>>text<<`
+| `phrase/acronym`, `phrase/acronym-alt` | on | abbreviations `NBA((National Basketball Association))`
+| `phrase/sup-alt`, `phrase/sub-alt` | on | superscripts and subscripts `x^2`, `O_2`
+| `phrase/sup`, `phrase/sub` | off | superscripts and subscripts `x^^2^^`, `O__2__`
+| `phrase/ins` | off | inserted text `++text++`
+| `phrase/del` | off | deleted text `--text--`
+| `phrase/quicklink` | on | link on a single word `word:[url]`
+| `phrase/wikilink` | on | link `[text\|url]`
+| `phrase/markdown` | on | link `[text](url)`
+| `phrase/escaped-asterix` | on | asterisk escaped with a backslash
+| `phrase/link` | on | phrase link `"text":url` or `**text**:url`; turning it off also removes the links `word:[url]`, `[text\|url]` and `[text](url)`
+| `link/url` | on | URL in text as a link
+| `link/email` | on | email in text as a link
+| `link/definition` | on | link definition `[name]: url`
+| `link/reference` | off | link written by name only `[name]`
+| `image` | on | image `[* photo.jpg *]`
+| `image/definition` | on | image definition `[*name*]: photo.jpg`
+| `figure` | on | image with a caption
+| `emoticon` | off | emoticons `:-)`
+| `heading/underlined` | on | underlined headings
+| `heading/surrounded` | on | headings `### Heading`
+| `list` | on | lists
+| `list/decimal`, `list/roman`, `list/alpha` | on | numbering `1.` and `1)`, `I.` and `I)`, `a)` and `A)`
+| `list/definition` | on | definition lists
+| `table` | on | tables
+| `blockquote` | on | block quote `>`
+| `horizline` | on | horizontal rule
+| `blocks` | on | all `/--` blocks
+| `block/code`, `block/pre`, `block/html`, `block/text`, `block/div`, `block/comment`, `block/default` | on | individual kinds of `/--` blocks
+| `block/texysource` | off | the `/--texysource` block, which shows the HTML of its content as source code
+| `fenced-code` | on | code block between <code>&#96;&#96;&#96;</code>
+| `html/tag` | on | HTML tags in text
+| `html/comment` | on | HTML comments
+| `html/entity` | on | HTML entities such as `&amp;`
+| `script` | on | directives `{{name: value}}`
+
+Typography and hyphenation are not syntaxes; you turn them off in the [engine settings |#Typography].
+
+
+Paragraphs
+----------
+
+```php
+$texy->config->mergeLines = true;
+```
+
+By default, Texy joins the lines of a paragraph into one continuous text and starts a new line only where a line begins with a space. With `false`, every line break is kept.
+
+
+Heading Balancing
+-----------------
+
+In Texy syntax, the author doesn't have to think about whether the article starts with a first-level or a second-level heading. Texy balances the headings: the most important heading in the article gets the `headingTop` level and the others line up below it, whichever underline the author started with. The underline character sets the importance: `#` is the most important, then `*`, `=` and `-`.
+
+You can turn balancing off. Each underline character then has a fixed level, `#` the first, `*` the second, `=` the third and `-` the fourth, shifted by `headingTop`:
+
+```php
+$texy->config->headingBalancing = Texy\HeadingBalancing::Fixed;   // default Dynamic
+```
+
+For headings written with hashes at the start of the line, such as `### Heading`, `headingMoreMeansHigher` (default `true`) says that more hashes mean a more important heading.
+
+Markdown does not balance headings. `#` is always the first level, `##` the second and so on, shifted only by `headingTop`.
+
+
+Links Written by Name
+---------------------
+
+Authors don't have to type out the URLs that articles often link to. They write just a name in square brackets, and your function fills in the URL:
+
+```php
+$texy->config->linkResolver = fn(string $name) => match ($name) {
+	'shop' => 'https://example.com/dryer',
+	'wiki' => 'https://en.wikipedia.org/wiki/%s',  // %s stands for the link text
+	default => null,
+};
+```
+
+```texy
+We bought our "dryer":[shop] cheaply and now use it to dry "plums":[wiki].
+```
+
+```html
+<p>We bought our <a href="https://example.com/dryer">dryer</a> cheaply and now
+use it to dry <a href="https://en.wikipedia.org/wiki/plums">plums</a>.</p>
+```
+
+Texy asks the function once for each link whose name the article does not define itself. So a definition with the same name written directly in the article takes precedence. The function gets the name exactly as the author wrote it, including any anchor `#section`. It returns the URL, or `null` when it does not know the name, in which case the name itself is used as the URL. The returned URL is checked against the [allowed URLs |#Allowed URLs] like any other.
+
+As its second parameter, the function gets the link node `Texy\Nodes\LinkNode` and may modify it, for example change its text in `$link->content`. You can tell a link written by name only, `[page]`, by `$link->isBareRef`. Images cannot be filled in this way: the author defines an image directly in the article, `[*logo*]: logo.png 100x50 .(Blog logo)`, or your [pass |custom-handlers#Modifying the Document] over `ImageNode` nodes sets its URL.
+
+In Texy syntax, emphasized text can be a link too, such as `**recipe**:https://example.com`. If you don't want that, set `$texy->allowedSyntax['phrase/link'] = false` and no link is created from emphasis. Be careful: this turns off every link attached to text, including `"text":url`, `[text|url]`, `[text](url)` and `word:[url]`. Only URLs and email addresses written directly in the text remain.
+
+
+Emoticons
+---------
+
+Emoticons are turned off by default. Once you turn them on, Texy replaces `:-)` with the 🙂 character and so on:
+
+```php
+$texy->allowedSyntax['emoticon'] = true;
+$texy->config->emoticons[':-*'] = '😘';   // add your own
+```
+
+The default set is `:-)`, `:-(`, `;-)`, `:-D`, `8-O`, `8-)`, `:-?`, `:-x`, `:-P` and `:-|`. With `$texy->htmlOutput->emoticonClass` set, each emoticon is wrapped in a `<span>` with that class.
+
+
+Lists
+-----
+
+Bulleted list items start with `*`, `-` or `+`, numbered ones with `1.`, `1)`, `I.`, `I)`, `a)` or `A)`. These characters are fixed, but you can turn off individual kinds of numbering as syntaxes:
+
+```php
+$texy->allowedSyntax['list/decimal'] = false;  // 1. and 1)
+$texy->allowedSyntax['list/roman'] = false;    // I. and I)
+$texy->allowedSyntax['list/alpha'] = false;    // a) and A)
+```
+
+A marker that is turned off stays plain text. The exceptions are `I)`, `V)` and `X)`, which are read as letters when Roman numerals are turned off, so lines `I) …` and `J) …` create a list labeled with letters starting at I.
+
+
+Directives
+----------
+
+The syntax `{{name: value}}` in the text is a directive, handled by your code. The page [Customizing Elements |custom-handlers#Directives] shows how.
+
+{{maintitle: Texy Configuration: Markdown, HTML Output and Safe Mode}}
+{{description: Every Texy setting in one place: typography and headings for Markdown and Texy syntax, HTML output, allowed tags and URLs, and safe mode for comments.}}
