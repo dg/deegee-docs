@@ -1,0 +1,253 @@
+Nástroje nad zdrojovým textem
+*****************************
+
+.[perex]
+Chcete články kontrolovat na chyby, hromadně je upravovat, nebo postavit editor, který přesně ukáže, kde je problém? Texy vám dá strom dokumentu, ve kterém každý prvek ví, kde přesně ve zdrojovém textu leží. Úprava pak zasáhne jen to, co změnit chcete, a zbytek souboru zůstane přesně tak, jak byl. Funguje to pro Markdown i pro syntaxi Texy.
+
+
+Kontrola článků
+===============
+
+Články blogu leží v souborech `.md`. Chceme nástroj, který najde obrázky bez popisu, protože čtenář, který obrázek nevidí, by se jinak nedozvěděl, co na něm je. Hlášku chceme v podobě známé z editorů a linterů: se jménem souboru, řádkem a sloupcem:
+
+```
+clanky/susarna.md:5:1 obrázek bez popisu
+clanky/susarna.md:7:11 obrázek bez popisu
+```
+
+```php
+use Texy\Nodes;
+
+$markdown = new Texy\Markdown\Markdown;
+$source = Texy\Markdown\Markdown::normalize(file_get_contents($file));
+$document = $markdown->parse($source);
+
+foreach ($document->find(Nodes\ImageNode::class) as $image) {
+	if (($image->alt ?? '') === '') {
+		$position = Texy\SourcePosition::fromOffset($source, $image->range->offset);
+		echo "$file:$position->line:$position->column obrázek bez popisu\n";
+	}
+}
+```
+
+Všimněte si tří věcí. Text nepřevádíme na HTML, ale voláme `parse()`, které ho jen rozebere do stromu. Předtím ho necháme projít přes `Markdown::normalize()`, jež sjednotí konce řádků a podobné drobnosti. A každý uzel nese v `$range` rozsah textu, ze kterého vzešel: `$range->offset` určuje jeho začátek a `$range->length` délku, obojí v bajtech normalizovaného textu.
+
+Z pozice v bajtech vytvoří `SourcePosition::fromOffset()` řádek a sloupec. Oba počítá od jedničky a sloupec vyčíslí ve znacích, takže přesně sedí s údajem v editoru, i když řádek obsahuje písmena s diakritikou.
+
+Metoda `find()` vrátí všechny uzly daného druhu ve stromu a popis obrázku najdete v jeho vlastnosti `$alt`. Jaké uzly ve stromu potkáte a jaké mají vlastnosti, popisuje [přehled uzlů |custom-handlers#Přehled uzlů].
+
+
+Přepis zdrojového textu
+=======================
+
+Blog se přestěhoval na HTTPS a v článcích zůstaly staré odkazy na `http://muj-blog.cz`. Hledání a nahrazování napříč soubory by přepsalo i adresy v ukázkách kódu. Strom ale ví, kde adresy odkazů skutečně leží, takže změníme jen ty:
+
+```php
+$source = Texy\Markdown\Markdown::normalize(file_get_contents($file));
+$document = $markdown->parse($source);
+$rewriter = new Texy\Rewriter($source);
+
+foreach ($document->find(Nodes\LinkNode::class) as $link) {
+	if ($link->urlRange === null) {
+		continue; // odkaz, jehož adresa ve zdrojovém textu není zapsaná
+	}
+	$url = substr($source, $link->urlRange->offset, $link->urlRange->length);
+	if (str_starts_with($url, 'http://muj-blog.cz')) {
+		$rewriter->replace($link->urlRange, 'https://' . substr($url, 7));
+	}
+}
+
+file_put_contents($file, $rewriter->getResult());
+```
+
+```
+Sušárnu máme z [obchodu](https://muj-blog.cz/obchod) a <https://muj-blog.cz/recept>.
+
+Adresu v kódu `http://muj-blog.cz` nechceme měnit.
+```
+
+Změnily se oba odkazy, ten v hranatých závorkách i ten ve špičatých, zatímco adresa v kódu zůstala nedotčená. Definice referenčních odkazů, tedy řádky `[nazev]: http://…`, ale ve stromu adresu nemají, takže je tato ukázka nechává být. Odkaz `[text][nazev]` nese v `$urlRange` pouze jméno reference.
+
+Třída `Texy\Rewriter` náhrady jen shromažďuje a provede je všechny najednou až při volání `getResult()`. Rozsahy ze stromu proto platí po celou dobu, i když se text před nimi mezitím posunul. Kolik náhrad text skutečně změní, zjistíte z `$rewriter->count()`, takže soubor stačí zapsat jen tehdy, když je výsledek větší než nula. Hlídá navíc dvě chyby, na které byste jinak přišli až v poškozeném souboru:
+
+- Dvě překrývající se náhrady provést nelze. Rewriter v takovém případě vyhodí `Texy\RewriteException` s přesnou pozicí: `Line 1, column 31: the replacement of 'https://example.com/susarna' overlaps another one.`
+- Když předáte i text, který na daném místě čekáte, rewriter ho zkontroluje. To vás ochrání před rozsahem z jiného souboru nebo ze starší verze textu:
+
+```php
+$rewriter->replace($link->textRange, 'Sušárně u nádraží', expected: 'obchodě u nádraží');
+```
+
+
+Části zápisu
+============
+
+Rozsah celého uzlu pokrývá veškerý jeho zápis, u odkazu tedy závorky, text i adresu. Uzly si ale pamatují i rozsahy jednotlivých částí, které nástroje typicky mění samostatně:
+
+|---
+| Uzel | Vlastnost | Část zápisu
+|---
+| `LinkNode` | `$textRange` | text odkazu
+| `LinkNode` | `$urlRange` | adresa, u reference její jméno
+| `LinkNode` | `$syntax` | jakým zápisem byl odkaz napsaný, třeba `link` v Markdownu, `phrase/span` pro `"text":url` v syntaxi Texy
+| `ImageNode` | `$urlRange` | adresa obrázku
+| `HeadingNode` | `$textRange`, `$marker` | text nadpisu a znak, kterým je napsaný
+| `ListItemNode` | `$bulletRange`, `$bullet` | odrážka položky
+| `InlineCodeNode` | `$codeRange` | kód v textu bez zpětných apostrofů
+| `CodeBlockNode` a ostatní bloky s doslovným obsahem | `$codeMap` | kde ve zdroji leží jednotlivé části obsahu
+
+Můžete tak třeba přejmenovat obchod v textu odkazu, aniž sáhnete na jeho adresu:
+
+```php
+$rewriter->replace($link->textRange, 'Sušárně u nádraží');
+```
+
+```
+Koupeno v [Sušárně u nádraží](https://example.com/susarna).
+```
+
+Své části znají jen uzly vestavěných zápisů. Uzel vaší [vlastní syntaxe |custom-syntax] nese pouze rozsah celého zápisu, takže ho nástroj dokáže vyměnit jen jako celek.
+
+
+Nahrazení celého prvku
+======================
+
+Někdy potřebujete prvek zapsat znovu, například s doplněnými údaji. Články v syntaxi Texy obsahují obrázky bez rozměrů a my je chceme doplnit podle skutečných souborů. Upravíme tedy kopii uzlu, necháme ji vytisknout jako zdrojový text syntaxe Texy a vložíme ji na místo původního zápisu:
+
+```php
+$imageDir = __DIR__ . '/www/images';
+$texy = new Texy\Texy;
+$document = $texy->parse($source);
+$rewriter = new Texy\Rewriter($source);
+$printer = new Texy\Output\Texy\Renderer($texy);
+
+foreach ($document->find(Nodes\ImageNode::class) as $image) {
+	if ($image->width !== null || $image->height !== null) {
+		continue; // rozměry už autor napsal
+	}
+	[$width, $height] = getimagesize("$imageDir/$image->url");
+	$sized = clone $image;
+	$sized->width = $width;
+	$sized->height = $height;
+	$rewriter->replace($image->range, $printer->renderNode($sized));
+}
+```
+
+```texy
+[* susarna.png .(Sušárna na půdě) >] *** Foto: Jana Nováková
+```
+
+se promění na
+
+```texy
+[* susarna.png 300x200 .(Sušárna na půdě) >] *** Foto: Jana Nováková
+```
+
+Uzel klonujeme proto, abychom neměnili strom, ze kterého ještě čteme. `Texy\Output\Texy\Renderer` představuje tiskárnu, která uzel převede do zdrojového textu syntaxe Texy. Předáváme jí objekt `$texy`, aby věděla, jak se bude text znovu číst, a dokázala ošetřit znaky, které by se jinak vyhodnotily jako zápis. Zápis, který autor vložil v jedné z několika možných podob, vytiskne ve stejném tvaru, například se stejnou odrážkou či stejným druhem podtržení nadpisu. Vše ostatní tiskne v ustálené podobě: modifikátor vždy jako `.(titulek)[třída]{styl}` a blok kódu vždy mezi řádky <code>&#96;&#96;&#96;</code>.
+
+Uzel vaší vlastní syntaxe tiskárna vypsat neumí a skončí výjimkou. Vypisovat ho naučíte rendererem zaregistrovaným přes `$printer->addRenderer()`, podobně jako [renderer pro HTML |custom-handlers#Jiné HTML pro prvek], jen s tím rozdílem, že vrací zdrojový text.
+
+
+Syntaktický strom a dokument
+============================
+
+Proč nástroje volají `parse()` a nikoliv `toHtml()`? Strom totiž existuje ve dvou různých stavech:
+
+- **Syntaktický strom**, který vrací `parse()`, popisuje, jak je text napsaný. Rozsahy přesně sedí na zdrojový text a nic v něm není dopočítané.
+- **Dokument** vznikne ve chvíli, kdy syntaktický strom projde úpravami v `transform()`. Ty mu dodají význam: dohledají cíle referencí, vyrovnají úrovně nadpisů a vysázejí typografii. Rozsah pak prozrazuje, ze kterého místa uzel vzešel, nikoliv to, co je na tom místě napsané.
+
+Rozdíl jasně vynikne na referenčním odkazu:
+
+```texy
+Viz "recept":[recept].
+
+[recept]: https://example.com/recept
+```
+
+V syntaktickém stromu zůstává `$link->url` prázdné, `$link->ref` nese hodnotu `recept` a `$link->urlRange` ukazuje na `[recept]`, tedy na skutečně zapsaný text. Po zavolání `transform()` obsahuje `$link->url` adresu `https://example.com/recept`, která na daném místě vůbec nestojí. Nástroj, který by text přepisoval podle dokumentu, by tak adresu vložil přímo na místo jména reference.
+
+Pokud potřebujete oba stavy, například v nástroji, který kontroluje chyby i ve výsledném HTML, naklonujte si syntaktický strom ještě před úpravami: volání `clone $document` zkopíruje celý strom.
+
+
+Pozice a konce řádků
+====================
+
+Rozsahy počítají bajty normalizovaného textu. Text v syntaxi Texy normalizuje `Texy::normalize()`: sjednotí konce řádků na `\n` a odstraní BOM, řídicí znaky, měkké spojovníky, mezery na koncích řádků i prázdné řádky na začátku a konci textu. Znak nového řádku na konci posledního řádku ponechá, takže soubor po úpravě skončí přesně tak jako předtím. Markdown má vlastní metodu `Markdown::normalize()`, která převede konce řádků a vyčistí řídicí znaky, ale nic dalšího nemění, protože dvě mezery na konci řádku znamenají v Markdownu zalomení. Vstup, který není platným UTF-8, obě metody odmítnou výjimkou `Texy\InvalidInputException`. Nástroj proto text normalizuje hned na začátku a dále pracuje už jen s výsledkem, přesně jako v ukázkách výše.
+
+Nejjednodušší cestou je ukládat soubory rovnou v normalizovaném stavu. Soubor na disku pak bajt po bajtu odpovídá textu, k němuž se pozice vztahují, a údaje z nástroje můžete použít přímo v něm.
+
+Soubory s konci řádků Windows (CRLF) zpracovávejte v normalizované podobě a CRLF doplňte až při zápisu na disk:
+
+```php
+$source = Texy\Texy::normalize(file_get_contents($file));    // CRLF se změní na LF
+$rewriter = new Texy\Rewriter($source);
+// ... náhrady podle rozsahů ze stromu ...
+file_put_contents($file, str_replace("\n", "\r\n", $rewriter->getResult())); // na disku zase CRLF
+```
+
+Normalizovaný text neobsahuje žádné znaky `\r`, převod je tedy bezztrátový a při dalším načtení získáte shodný text se stejnými pozicemi. Řádky i sloupce zůstávají v obou tvarech stejné, liší se pouze pozice v bajtech.
+
+
+Převod mezi Markdownem a syntaxí Texy
+=====================================
+
+Protože oba jazyky rozebírají text do téhož stromu, závisí převod mezi nimi jen na tom, který jazyk text načte a který jej vytiskne. Článek z Markdownu převedete do syntaxe Texy jediným voláním:
+
+```php
+$markdown = new Texy\Markdown\Markdown;
+$texySource = $markdown->toTexy($text);
+```
+
+```
+# Recept na povidla
+
+- natrhat
+- [umýt](https://example.com)
+```
+
+```texy
+Recept na povidla
+#################
+
+- natrhat
+- "umýt":https://example.com
+```
+
+Obsah zůstává stejný, mění se pouze zápis. Rozšíření GFM, jako jsou tabulky, se převedou jen tehdy, když text zpracujete objektem z `Markdown::gfm()`; jinak je Markdown považuje za obyčejný text. Úkolové seznamy syntaxe Texy nezná, takže zaškrtnutí zůstane jako text `[x]`, a přeškrtnutý text se zapíše pomocí HTML značky `<del>`.
+
+V opačném směru zajišťuje převod třída `Texy\Markdown\Output\Markdown\Renderer`. Ta přebírá dokument po proběhnutí `transform()`:
+
+```php
+$texy = new Texy\Texy;
+$document = $texy->parse($text);
+$texy->transform($document);
+
+$renderer = new Texy\Markdown\Output\Markdown\Renderer;
+$markdownSource = $renderer->render($document);
+```
+
+Co Markdown nedokáže vyjádřit, to převede do nejbližší podoby, kterou zná: popisek pod obrázkem se promění v kurzívu na dalším řádku, tabulka se sloučenými buňkami v HTML tabulku a třídy, styly, rozměry i zarovnání obrázků odpadnou.
+
+Výslednou podobu Markdownu ovlivníte vlastnostmi rendereru, ať už jde o znak odrážek, nebo způsob zápisu nadpisů a bloků kódu: `$unorderedListMarker`, `$headingStyle`, `$codeBlockStyle`, `$codeFence`, `$emphasisMarker`, `$strongMarker` a další. Adresy renderer zapisuje přesně tak, jak leží ve stromu, včetně odkazů na `javascript:`. Chcete-li je filtrovat, předejte mu v konstruktoru politiku adres, jak popisuje následující kapitola.
+
+
+Tisk zpět do syntaxe Texy
+=========================
+
+Celý syntaktický strom vytiskne `$texy->renderTexy($document)`. Výsledek se při novém rozebrání rozebere na tentýž strom a jeho opětovným tiskem vznikne tentýž text. Přesně na to spoléhají nástroje, které strom upravují a ukládají zpět.
+
+Jen několik málo neobvyklých zápisů se nevrátí přesně: buňka tabulky roztažená přes více řádků, než kolik řádků tabulky zabírá, řádek začínající na `/--` či `\--` uvnitř bloku `html` nebo `text`, titulek modifikátoru zalomený na nový řádek, prázdný blok `/--div`, zastaralý zápis obrázku `[* a | b *]` a řádky odstavce surového HTML, které by se po přesunutí na začátek řádku vyhodnotily jako blok.
+
+Tiskněte syntaktický strom z `parse()`, nikoliv dokument po `transform()`. Dokument má totiž doplněné reference, vysázenou typografii a upravené HTML, takže byste z něj původní text od autora už nezískali.
+
+Adresy tiskárna vypisuje přesně tak, jak leží ve stromu. Pokud má výsledný text publikovat někdo další a potřebujete z něj odstranit nebezpečné adresy, předejte jí politiku adres, která takové odkazy odmítne. Výchozí politika objektu `$texy` povolí všechno; můžete proto sáhnout po politice z objektu v [bezpečném režimu |configuration#Bezpečný režim]:
+
+```php
+$safe = new Texy\Texy;
+Texy\Configurator::safeMode($safe);
+$output = $texy->renderTexy($document, $safe->urlPolicy);
+```
+
+Odkaz, který politika zamítne, se promění v prostý text a obrázek zůstane zachován jen jako svůj popis. Stejnou politiku můžete předat i rendereru Markdownu: `new Texy\Markdown\Output\Markdown\Renderer($safe->urlPolicy)`.
+
+{{maintitle: Nástroje nad zdrojovým textem v Texy: kontrola a přepis článků}}
+{{description: Kontrolujte články a hromadně je upravujte podle stromu dokumentu, ve kterém každý prvek zná své místo ve zdrojovém textu. A převod mezi Markdownem a syntaxí Texy.}}
