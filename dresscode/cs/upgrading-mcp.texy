@@ -1,0 +1,110 @@
+Upgrade MCP PHP SDK
+*******************
+
+.[perex]
+Oficiální PHP SDK pro Model Context Protocol, `mcp/sdk`, ještě není ve verzi 1.0 a skoro každé vydání něco rozbije: jen verze 0.10 přestěhovala téměř všechny třídy do jmenných prostorů `Mcp\Server`, `Mcp\Client` a `Mcp\Schema`. Balíček `dresscode/upgrade-mcp` nese 186 takových změn od verze 0.2: DressCode podle něj přepíše `Mcp\Server` na `Mcp\Server\Server`, `providerClass:` u `#[CompletionProvider]` na `provider:` i zrušený argument `$isManual` registru, a u zrušeného API řekne, co dál.
+
+
+Instalace
+=========
+
+Aplikaci, která ještě běží na PHP starším než 8.4, upgradujte s DressCode nainstalovaným globálně, protože sám potřebuje PHP 8.4 (viz [Kde DressCode běží |upgrade#Kde DressCode běží]):
+
+```shell
+composer global require dresscode/dresscode dresscode/upgrade-mcp phpstan/phpstan
+dresscode upgrade today
+```
+
+Druhý řádek už kód přepíše: `upgrade today` vezme data balíčku sám, bez konfigurace, a styl kódu nechá, jak je. Postup a co dělat s tím, co zbude, popisuje [Upgrade kódu |upgrade]. Projekt, který už běží na PHP 8.4 až 8.6, si balíček může přidat i jako vývojovou závislost: `composer require --dev dresscode/upgrade-mcp phpstan/phpstan`, a pak spouští `vendor/bin/dresscode upgrade today`.
+
+
+Co se opraví
+============
+
+MCP server psaný pro SDK 0.9 v projektu na současné verzi:
+
+```php .[before]
+use Mcp\Capability\Attribute\CompletionProvider;  // Class `Mcp\Capability\Attribute\CompletionProvider` is replaced by `Mcp\Server\Capability\Attribute\CompletionProvider`.
+use Mcp\Capability\Attribute\McpTool;             // Class `Mcp\Capability\Attribute\McpTool` is replaced by `Mcp\Server\Capability\Attribute\McpTool`.
+use Mcp\Exception\ToolCallException;              // Class `Mcp\Exception\ToolCallException` is replaced by `Mcp\Server\Exception\ToolCallException`.
+use Mcp\Server;                                   // Class `Mcp\Server` is replaced by `Mcp\Server\Server`.
+
+
+class WeatherServer
+{
+	#[McpTool(name: 'forecast')]
+	public function forecast(
+		#[CompletionProvider(providerClass: CityProvider::class)]
+		string $city,
+	): string
+	{
+		return $city ?: throw new ToolCallException('Unknown city');
+	}
+}
+```
+
+Po `dresscode upgrade today`:
+
+```php .[after]
+use Mcp\Server\Capability\Attribute\CompletionProvider;
+use Mcp\Server\Capability\Attribute\McpTool;
+use Mcp\Server\Exception\ToolCallException;
+use Mcp\Server\Server;
+
+
+class WeatherServer
+{
+	#[McpTool(name: 'forecast')]
+	public function forecast(
+		#[CompletionProvider(provider: CityProvider::class)]
+		string $city,
+	): string
+	{
+		return $city ?: throw new ToolCallException('Unknown city');
+	}
+}
+```
+
+DressCode přestěhuje každou třídu z rozdělení jmenných prostorů ve verzi 0.10 na nové místo, v importech, deklaracích typů, atributech i dokumentačních komentářích: `Mcp\Client` na `Mcp\Client\Client`, `Mcp\Capability\*` a `Mcp\Event\*` pod `Mcp\Server`, `Mcp\JsonRpc\MessageFactory` na `Mcp\Schema\MessageFactory`. Přejmenuje i třídy starších verzí, třeba `Resource` na `ResourceDefinition` nebo `Psr16StoreSession` na `Psr16SessionStore`, továrny, před které verze 0.9 vložila parametr, předá jménem a argumenty, které SDK zrušilo, vypustí.
+
+
+Co zůstane na vás
+=================
+
+Kde náhrada není, DressCode místo ohlásí a řekne, co dělat dál. Třeba obecné výjimky, které verze 0.10 rozdělila podle balíčku, nebo sampling, který revize protokolu 2026-07-28 ruší:
+
+```
+Class `Mcp\Exception\RuntimeException` is removed: use `RuntimeException` of `Mcp\Server\Exception`, `Mcp\Client\Exception` or `Mcp\Schema\Exception`, by the package the code calls, since mcp/sdk 0.10.
+Method `Mcp\Server\ClientGateway::sample()` is deprecated: there is no replacement; protocol revision 2026-07-28 drops sampling; call the API of an LLM provider directly, since mcp/sdk 0.8.
+```
+
+Dál se hlásí třeba třídy autorizačního serveru OAuth, které verze 0.9 zrušila, konstruktory, jejichž argumenty změnily význam, a logging, sampling a roots, které SDK ve verzi 0.8 zavrhlo spolu s protokolem.
+
+Většina zlomů SDK mění chování: stavové kódy HTTP, sessions, validaci argumentů. Změny chování data nezachytí vůbec, popisuje je changelog SDK.
+
+
+Aby se staré API nevracelo
+==========================
+
+Staré API pohlídá i každodenní kontrola, třeba v průběžné integraci, když konfigurace přidá typy a sadu `deprecations` (viz [Upgrade kódu |upgrade#Aby se staré API nevracelo]). Balíček nese jen data, žádný plugin, a tak jeho jméno do `use` psát nemusíte:
+
+```neon
+typeAnalysis: phpstan
+
+use:
+	- perCs           # váš standard
+	- deprecations
+```
+
+
+Co balíček pokrývá
+==================
+
+| knihovna | verze |
+|---|---|
+| `mcp/sdk` | 0.2 až 0.10 |
+
+Jak postupovat po jedné hlavní verzi, popisuje [Upgrade kódu |upgrade#Po jedné hlavní verzi, ručně].
+
+{{maintitle: Automatický upgrade kódu pro MCP PHP SDK}}
+{{description: Balíček dresscode/upgrade-mcp nese změny mcp/sdk od verze 0.2, včetně rozdělení jmenných prostorů ve verzi 0.10, které DressCode přepíše nebo ohlásí.}}
