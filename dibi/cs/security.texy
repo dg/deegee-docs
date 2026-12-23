@@ -1,0 +1,234 @@
+Ochrana před SQL injection
+**************************
+
+<div class=perex>
+
+Hledáte v databázi podle toho, co někdo napsal do formuláře? Pak se do SQL dotazu dostává text, který jste nepsali vy. Dibi ho za vás spolehlivě ošetří, jen potřebuje vědět, co je hodnota a co SQL. Ukážeme si:
+
+- co je SQL injection a jak ji zastaví jediný otazník
+- kam data od návštěvníka nikdy nepatří
+- jak bezpečně uložit formulář, řadit a stránkovat
+
+</div>
+
+
+Co je SQL injection?
+====================
+
+Píšeme stránku, která najde uživatele podle jména. Jméno přijde v adrese, třeba `users.php?name=Jim`, a skript si ho přečte z pole `$_GET`. Nejkratší cesta je vložit ho rovnou do dotazu:
+
+```php
+// ❌ ŠPATNĚ: jméno se stane součástí SQL
+$name = $_GET['name'];
+$result = $database->query("SELECT * FROM users WHERE name = '$name'");
+```
+
+Dokud lidé hledají Jima, všechno funguje. Do adresy ale může kdokoliv napsat cokoliv, třeba místo jména text `' OR '1'='1`. Databáze pak dostane tohle:
+
+```sql
+SELECT * FROM users WHERE name = '' OR '1'='1'
+```
+
+Apostrof ukončil hodnotu a zbytek textu se stal součástí příkazu. Podmínka `'1'='1'` platí vždy, takže se místo jednoho člověka vypíšou všichni. Právě tomu se říká **SQL injection**. Útočník tak může číst i jiné tabulky, měnit data nebo se přihlásit bez hesla.
+
+V Dibi tuhle díru zavře jediný otazník:
+
+```php
+// ✅ SPRÁVNĚ: jméno je hodnota
+$result = $database->query('SELECT * FROM users WHERE name = ?', $name);
+// SELECT * FROM users WHERE name = '\' OR \'1\'=\'1'
+```
+
+Na místo otazníku vloží Dibi hodnotu zapsanou přesně tak, jak to vaše databáze vyžaduje. Všimněte si zpětných lomítek: apostrofy už hodnotu neukončí, jsou její součástí. Dotaz tedy hledá člověka s tímhle podivným jménem a nikoho nenajde.
+
+
+Hodnota, nebo SQL?
+==================
+
+Metodě `query()` můžete předat libovolný počet parametrů a střídat v nich SQL s hodnotami. Jak ale Dibi pozná, co je co? Stačí si zapamatovat jedno pravidlo: **řetězec je hodnotou jen tehdy, když na něj čeká otazník nebo [modifikátor |@home#Modifikátory] jako `%s`. Každý jiný řetězec je SQL.**
+
+Pozor proto na otazník, který chybí:
+
+```php
+// ❌ ŠPATNĚ: na parametr nečeká žádný otazník, takže je to SQL
+$database->query('SELECT * FROM users WHERE id =', $_GET['id']);
+
+// ✅ SPRÁVNĚ
+$database->query('SELECT * FROM users WHERE id = ?', $_GET['id']);
+```
+
+První zápis je zrádný tím, že s adresou `users.php?id=1` funguje. Jenže když někdo místo jedničky pošle `1 OR 1=1`, vypíše všechny uživatele.
+
+Stejné pravidlo platí, i když dotazy skládáte přes [fluent |@home#Fluent] nebo [DataSource |@home#DataSource]:
+
+```php
+// ❌ ŠPATNĚ
+$database->select('*')->from('users')->where("name = '$name'");
+
+// ✅ SPRÁVNĚ
+$database->select('*')->from('users')->where('name = ?', $name);
+```
+
+
+Modifikátor ohlídá i typ
+========================
+
+Z adresy i z formuláře přichází všechno jako řetězec, dokonce i číslo. Když víte, co má v hodnotě být, řekněte to modifikátorem místo otazníku. Třeba `%i` znamená celé číslo:
+
+```php
+$database->query('SELECT * FROM users WHERE id = %i', $_GET['id']);
+```
+
+S jedničkou se uživatel vypíše jako předtím. Když ale přijde `1 OR 1=1`, dotaz se vůbec neodešle a Dibi vyhodí výjimku `Dibi\Exception` se zprávou `Expected number, '1 OR 1=1' given.`
+
+Pro vyhledávání části textu je tu `%~like~`. Kromě apostrofů ošetří i znaky `%` a `_`, které mají v operátoru `LIKE` zvláštní význam. Kdo hledá `100%`, najde opravdu jen jména, která tenhle text obsahují:
+
+```php
+$database->query('SELECT * FROM users WHERE name LIKE %~like~', '100%');
+// SELECT * FROM users WHERE name LIKE '%100\\%%'
+```
+
+
+Když místo textu přijde pole
+============================
+
+Tenhle trik zaskočí i zkušené. Jestli bude v `$_POST['name']` text, nebo pole, o tom totiž nerozhodujete vy, ale ten, kdo formulář odesílá. Stačí, aby políčko přejmenoval z `name` na `name[]`, a PHP z něj udělá pole. Co se stane, když ho takhle uložíte?
+
+```php
+// návštěvník odeslal políčko name[] s textem: 'Jim', role = 'admin'
+$database->query('UPDATE users SET', [
+	'name' => $_POST['name'], // ❌ ŠPATNĚ: může to být pole
+], 'WHERE id = ?', $id);
+// UPDATE users SET `name`='Jim', role = 'admin' WHERE id = 1
+```
+
+Z obyčejného uživatele je správce. Když je v datech pro `INSERT` nebo `UPDATE` místo hodnoty pole, Dibi ho chápe jako SQL výraz. Upozorní na to varováním `Use Dibi\Expression instead of array`, ale dotaz provede.
+
+Obrana je přitom snadná. Připište za název sloupce modifikátor `%s`, tedy že má jít o řetězec:
+
+```php
+$database->query('UPDATE users SET', [
+	'name%s' => $_POST['name'], // ✅ SPRÁVNĚ: vždycky je to text
+], 'WHERE id = ?', $id);
+// UPDATE users SET `name`='\'Jim\', role = \'admin\'' WHERE id = 1
+```
+
+Uživatel má teď hodně zvláštní jméno, ale správcem se nestal. A kdyby políček `name[]` poslal víc, skončí dotaz chybou a nic se neuloží. Ještě lepší je nesmyslná data k databázi vůbec nepustit a zkontrolovat je hned, jak přijdou. Například [Nette Formuláře |https://doc.nette.org/cs/forms] vám z textového políčka pole nikdy nevrátí.
+
+
+Klíče polí určujete vy
+======================
+
+Dibi umí z pole sestavit celý příkaz `INSERT` a z klíčů udělá názvy sloupců. Láká to poslat do databáze rovnou celý formulář:
+
+```php
+// ❌ ŠPATNĚ: sloupce si určuje návštěvník
+$database->query('INSERT INTO users', $_POST);
+```
+
+Ve formuláři jsou sice jen políčka `name` a `email`, jenže odeslat se dá cokoliv. Kdo přidá políčko `role` s hodnotou `admin`, zaregistruje se rovnou jako správce. A je to ještě horší: klíč může obsahovat i modifikátor, takže políčko pojmenované `name%sql` vloží do dotazu libovolné SQL.
+
+Sloupce proto vždycky vyjmenujte sami:
+
+```php
+// ✅ SPRÁVNĚ: sloupce určujete vy
+$database->query('INSERT INTO users', [
+	'name%s' => $_POST['name'],
+	'email%s' => $_POST['email'],
+]);
+```
+
+Je jich hodně? Připravte si seznam povolených sloupců a z formuláře vezměte jen ty:
+
+```php
+$allowed = ['name', 'email'];
+$data = array_intersect_key($_POST, array_flip($allowed)); // zahodí ostatní klíče
+$data = array_filter($data, is_string(...)); // zahodí hodnoty, které nejsou text
+$database->query('INSERT INTO users', $data);
+```
+
+Totéž platí pro podmínky. Zápis `'WHERE %and', $_GET` pustí do dotazu cizí SQL ještě snáz, protože položku s číselným klíčem bere Dibi jako hotovou podmínku. A stejně se chová i `where($_GET)` ve fluentu.
+
+
+Seznam hodnot v operátoru IN
+============================
+
+Pole ale někdy opravdu chceme. Ve výpisu uživatelů zaškrtnete několik řádků a políčka pojmenovaná `ids[]` pošlou seznam jejich čísel. Do operátoru `IN` ho vloží modifikátor `%i` v závorce a každé číslo přitom zkontroluje:
+
+```php
+$ids = $_GET['ids'] ?? []; // když není nic zaškrtnuté, prohlížeč ids vůbec nepošle
+$database->query('SELECT * FROM users WHERE id IN (%i)', $ids);
+// SELECT * FROM users WHERE id IN (1, 3)
+```
+
+Co když je ale seznam prázdný? Prázdná zůstane i závorka a třeba MySQL na ní ohlásí chybu. Pro takový případ je tu modifikátor `%in`. Závorky doplní sám a místo prázdného seznamu zapíše `NULL`, takže dotaz prostě nic nenajde:
+
+```php
+$database->query('SELECT * FROM users WHERE id IN %in', $ids);
+// SELECT * FROM users WHERE id IN (NULL)
+```
+
+.[warning]
+Data od návštěvníka předávejte modifikátoru `%in` až od verze Dibi 5.1.3, v řadě 4.2 od verze 4.2.9. Ve starších verzích se do dotazu dalo dostat cizí SQL klíčem s dalším modifikátorem nebo vnořeným polem. Podobnému modifikátoru `%l` je nepředávejte v žádné verzi. Sestavuje se jím i příkaz `INSERT`, a proto na obojí reaguje pořád.
+
+
+Řazení podle sloupce
+====================
+
+Teď umožníme výpis seřadit. Kliknutí na záhlaví tabulky povede na adresu `users.php?sort=created&dir=desc`. Otazník tu nepomůže, protože `ORDER BY 'created'` neřadí podle sloupce, ale podle textu, který je pro všechny řádky stejný.
+
+Název sloupce vkládají modifikátory `%n` a `%by`. Zapíšou ho správně, jenže o tom, který sloupec to bude, by rozhodoval návštěvník. Mohl by řadit podle sloupce, který nemá znát, a z pořadí odhadovat, co v něm je. U `%by` by dokonce mohl poslat vnořené pole s vlastním SQL. Nechte ho proto vybírat jen ze sloupců, které povolíte:
+
+```php
+$sort = $_GET['sort'] ?? null;
+$column = in_array($sort, ['name', 'created'], strict: true) ? $sort : 'name';
+$ascending = ($_GET['dir'] ?? null) !== 'desc';
+
+$database->query('SELECT id, name FROM users ORDER BY %by', [$column => $ascending]);
+// SELECT id, name FROM users ORDER BY `created` DESC
+```
+
+Přijde-li cokoliv jiného než `name` nebo `created`, seřadí se výpis podle jména.
+
+
+Stránkování
+===========
+
+Uživatelů přibývá, takže je rozdělíme na stránky po dvaceti. Číslo stránky z adresy převedeme na celé číslo a o zbytek se postarají modifikátory `%lmt` a `%ofs`, které do dotazu doplní `LIMIT` a `OFFSET`:
+
+```php
+$page = max(1, (int) ($_GET['page'] ?? 1));
+$perPage = 20;
+
+$database->query('SELECT id, name FROM users ORDER BY id %lmt %ofs', $perPage, ($page - 1) * $perPage);
+// SELECT id, name FROM users ORDER BY id LIMIT 20 OFFSET 40
+```
+
+Oba modifikátory přijmou jen celé číslo, cokoliv jiného skončí výjimkou. Počet řádků na stránku ale z adresy raději neberte, jinak si někdo řekne o milion řádků najednou.
+
+
+Co kam patří
+============
+
+Nejste si jistí? Tady je celá stránka v jedné tabulce:
+
+|---
+| Zápis | Smí sem data od návštěvníka?
+|---
+| `?`, `%s`, `%i`, `%f`, `%b`, `%d`, `%dt`, `%bin` | ano
+| `%like~`, `%~like`, `%~like~`, `%like` | ano
+| `%in` | ano
+| `%lmt`, `%ofs` | ano, přijmou jen celé číslo
+| hodnoty v poli pro `INSERT` a `UPDATE` | ano, s klíčem jako `'name%s'` nebo po ověření, že hodnota není pole
+| klíče v poli | ne, sloupce vyjmenujte sami
+| `%n`, `%N`, `%by` | ne, jen sloupce z vašeho seznamu
+| `%l`, `%SQL`, `%sql`, `%ex` | ne
+| `Dibi\Literal` a první parametr `Dibi\Expression` | ne
+| samotné SQL v metodách `query()` a `nativeQuery()`, ve fluentu a v `DataSource` | ne
+
+Tabulka platí od verze Dibi 5.1.3, v řadě 4.2 od verze 4.2.9. Obě opravily i několik bezpečnostních chyb. Pokud máte starší, aktualizujte.
+
+Našli jste bezpečnostní chybu přímo v Dibi? Nahlaste ji prosím soukromě [na GitHubu |https://github.com/dibi/dibi/security/advisories/new].
+
+{{maintitle: Ochrana před SQL injection v PHP s Dibi}}
+{{description: Jak v PHP zabránit SQL injection s knihovnou Dibi: parametry místo skládání dotazů, data z formulářů, povolené sloupce, bezpečné řazení i stránkování.}}

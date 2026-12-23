@@ -1,0 +1,234 @@
+Protection Against SQL Injection
+********************************
+
+<div class=perex>
+
+Does your site search the database for what people type into a form? Then your SQL query contains text you didn't write. Dibi handles it reliably for you, as long as it knows what is a value and what is SQL. We'll look at:
+
+- what SQL injection is and how a single question mark stops it
+- where data from visitors never belongs
+- how to save a form, sort and paginate safely
+
+</div>
+
+
+What Is SQL Injection?
+======================
+
+Let's write a page that finds a user by name. The name comes in the URL, for example `users.php?name=Jim`, and the script reads it from the `$_GET` array. The shortest way is to put it straight into the query:
+
+```php
+// ❌ WRONG: the name becomes part of the SQL
+$name = $_GET['name'];
+$result = $database->query("SELECT * FROM users WHERE name = '$name'");
+```
+
+As long as people search for Jim, everything works. But anyone can type anything into the URL, for example the text `' OR '1'='1` instead of a name. The database then receives this:
+
+```sql
+SELECT * FROM users WHERE name = '' OR '1'='1'
+```
+
+The apostrophe ended the value and the rest of the text became part of the command. The condition `'1'='1'` is always true, so instead of one person you get them all. This is what **SQL injection** means. An attacker can use it to read other tables, change data or log in without a password.
+
+In Dibi, a single question mark closes this hole:
+
+```php
+// ✅ RIGHT: the name is a value
+$result = $database->query('SELECT * FROM users WHERE name = ?', $name);
+// SELECT * FROM users WHERE name = '\' OR \'1\'=\'1'
+```
+
+Dibi replaces the question mark with the value, written exactly the way your database requires. Notice the backslashes: the apostrophes no longer end the value, they are part of it. So the query looks for a person with this strange name and finds nobody.
+
+
+Value or SQL?
+=============
+
+You can pass any number of parameters to `query()` and alternate SQL with values in them. But how does Dibi tell them apart? There is just one rule to remember: **a string is a value only when a question mark or a [modifier |@home#Modifiers] like `%s` is waiting for it. Any other string is SQL.**
+
+So watch out for a question mark that is missing:
+
+```php
+// ❌ WRONG: no question mark is waiting for the parameter, so it is SQL
+$database->query('SELECT * FROM users WHERE id =', $_GET['id']);
+
+// ✅ RIGHT
+$database->query('SELECT * FROM users WHERE id = ?', $_GET['id']);
+```
+
+The first version is treacherous because it works with the URL `users.php?id=1`. But when someone sends `1 OR 1=1` instead, it lists all users.
+
+The same rule applies when you build queries with [fluent |@home#Fluent] or [DataSource |@home#DataSource]:
+
+```php
+// ❌ WRONG
+$database->select('*')->from('users')->where("name = '$name'");
+
+// ✅ RIGHT
+$database->select('*')->from('users')->where('name = ?', $name);
+```
+
+
+Modifiers Check the Type Too
+============================
+
+Everything that comes from a URL or a form is a string, even a number. If you know what the value should be, say so with a modifier instead of a question mark. For example, `%i` means an integer:
+
+```php
+$database->query('SELECT * FROM users WHERE id = %i', $_GET['id']);
+```
+
+With `users.php?id=1`, the user is listed as before. But when `1 OR 1=1` arrives, the query is not sent at all and Dibi throws a `Dibi\Exception` with the message `Expected number, '1 OR 1=1' given.`
+
+For searching a part of a text, there is `%~like~`. Besides apostrophes, it also takes care of the characters `%` and `_`, which have a special meaning in the `LIKE` operator. Whoever searches for `100%` really finds only the names that contain this text:
+
+```php
+$database->query('SELECT * FROM users WHERE name LIKE %~like~', '100%');
+// SELECT * FROM users WHERE name LIKE '%100\\%%'
+```
+
+
+When an Array Arrives Instead of Text
+=====================================
+
+This trick catches even experienced developers off guard. Whether `$_POST['name']` holds text or an array is not up to you, but up to whoever submits the form. All they have to do is rename the field from `name` to `name[]`, and PHP turns it into an array. What happens if you save it like this?
+
+```php
+// the visitor submitted a field name[] with the text: 'Jim', role = 'admin'
+$database->query('UPDATE users SET', [
+	'name' => $_POST['name'], // ❌ WRONG: it may be an array
+], 'WHERE id = ?', $id);
+// UPDATE users SET `name`='Jim', role = 'admin' WHERE id = 1
+```
+
+An ordinary user has become an administrator. When the data for `INSERT` or `UPDATE` contains an array in place of a value, Dibi treats it as an SQL expression. It triggers the warning `Use Dibi\Expression instead of array`, but it runs the query.
+
+The defense is easy, though. Add the `%s` modifier after the column name, which says that it should be a string:
+
+```php
+$database->query('UPDATE users SET', [
+	'name%s' => $_POST['name'], // ✅ RIGHT: it is always text
+], 'WHERE id = ?', $id);
+// UPDATE users SET `name`='\'Jim\', role = \'admin\'' WHERE id = 1
+```
+
+The user now has a very peculiar name, but has not become an administrator. And if they sent more `name[]` fields, the query would end with an error and nothing would be saved. Even better, don't let nonsensical data near the database at all and check it as soon as it arrives. For example, [Nette Forms |https://doc.nette.org/en/forms] never return an array from a text field.
+
+
+Array Keys Are up to You
+========================
+
+Dibi can build a whole `INSERT` command from an array and turns its keys into column names. It is tempting to send the entire form straight to the database:
+
+```php
+// ❌ WRONG: the visitor chooses the columns
+$database->query('INSERT INTO users', $_POST);
+```
+
+The form only has the fields `name` and `email`, but anything can be submitted. Whoever adds a field `role` with the value `admin` signs up as an administrator right away. And it gets worse: a key can contain a modifier too, so a field named `name%sql` puts any SQL into the query.
+
+That is why you should always list the columns yourself:
+
+```php
+// ✅ RIGHT: you choose the columns
+$database->query('INSERT INTO users', [
+	'name%s' => $_POST['name'],
+	'email%s' => $_POST['email'],
+]);
+```
+
+Are there a lot of them? Prepare a list of allowed columns and take only those from the form:
+
+```php
+$allowed = ['name', 'email'];
+$data = array_intersect_key($_POST, array_flip($allowed)); // drops the other keys
+$data = array_filter($data, is_string(...)); // drops values that are not text
+$database->query('INSERT INTO users', $data);
+```
+
+The same goes for conditions. Writing `'WHERE %and', $_GET` lets foreign SQL into the query even more easily, because Dibi takes an item with a numeric key as a complete condition. And `where($_GET)` in fluent behaves the same way.
+
+
+List of Values in the IN Operator
+=================================
+
+Sometimes we do want an array. You tick several rows in the list of users and the fields named `ids[]` send a list of their numbers. The `%i` modifier in parentheses puts it into the `IN` operator and checks every number along the way:
+
+```php
+$ids = $_GET['ids'] ?? []; // when nothing is ticked, the browser doesn't send ids at all
+$database->query('SELECT * FROM users WHERE id IN (%i)', $ids);
+// SELECT * FROM users WHERE id IN (1, 3)
+```
+
+But what if the list is empty? The parentheses stay empty too, and MySQL, for one, reports an error. That is what the `%in` modifier is for. It adds the parentheses itself and writes `NULL` in place of an empty list, so the query simply finds nothing:
+
+```php
+$database->query('SELECT * FROM users WHERE id IN %in', $ids);
+// SELECT * FROM users WHERE id IN (NULL)
+```
+
+.[warning]
+Pass data from visitors to the `%in` modifier only in Dibi 5.1.3 or newer, or in 4.2.9 in the 4.2 series. In older versions, foreign SQL could get into the query through a key with another modifier or through a nested array. Never pass them to the similar `%l` modifier, in any version. It is also used to build the `INSERT` command, so it still responds to both.
+
+
+Sorting by a Column
+===================
+
+Now let's make the list sortable. A click on the table header will lead to the URL `users.php?sort=created&dir=desc`. A question mark won't help here, because `ORDER BY 'created'` doesn't sort by a column, but by a text that is the same for all rows.
+
+A column name is inserted by the modifiers `%n` and `%by`. They write it correctly, but it would be the visitor who decides which column it is. They could sort by a column they are not supposed to see and guess its content from the order. With `%by`, they could even send a nested array with SQL of their own. So let them choose only from the columns you allow:
+
+```php
+$sort = $_GET['sort'] ?? null;
+$column = in_array($sort, ['name', 'created'], strict: true) ? $sort : 'name';
+$ascending = ($_GET['dir'] ?? null) !== 'desc';
+
+$database->query('SELECT id, name FROM users ORDER BY %by', [$column => $ascending]);
+// SELECT id, name FROM users ORDER BY `created` DESC
+```
+
+If anything other than `name` or `created` arrives, the list is sorted by name.
+
+
+Pagination
+==========
+
+The number of users is growing, so let's split them into pages of twenty. We convert the page number from the URL to an integer, and the modifiers `%lmt` and `%ofs` do the rest by adding `LIMIT` and `OFFSET` to the query:
+
+```php
+$page = max(1, (int) ($_GET['page'] ?? 1));
+$perPage = 20;
+
+$database->query('SELECT id, name FROM users ORDER BY id %lmt %ofs', $perPage, ($page - 1) * $perPage);
+// SELECT id, name FROM users ORDER BY id LIMIT 20 OFFSET 40
+```
+
+Both modifiers accept only an integer, anything else ends with an exception. But it's better not to take the number of rows per page from the URL, otherwise someone will ask for a million rows at once.
+
+
+What Belongs Where
+==================
+
+Not sure? Here is the whole page in one table:
+
+|---
+| Notation | Can data from visitors go here?
+|---
+| `?`, `%s`, `%i`, `%f`, `%b`, `%d`, `%dt`, `%bin` | yes
+| `%like~`, `%~like`, `%~like~`, `%like` | yes
+| `%in` | yes
+| `%lmt`, `%ofs` | yes, they accept only an integer
+| values in an array for `INSERT` and `UPDATE` | yes, with a key like `'name%s'` or after checking that the value is not an array
+| keys in an array | no, list the columns yourself
+| `%n`, `%N`, `%by` | no, only columns from your list
+| `%l`, `%SQL`, `%sql`, `%ex` | no
+| `Dibi\Literal` and the first parameter of `Dibi\Expression` | no
+| the SQL itself in the methods `query()` and `nativeQuery()`, in fluent and in `DataSource` | no
+
+The table applies to Dibi 5.1.3 and newer, and to 4.2.9 in the 4.2 series. Both also fixed several security bugs. If you have an older one, please update.
+
+Have you found a security bug in Dibi itself? Please report it privately [on GitHub |https://github.com/dibi/dibi/security/advisories/new].
+
+{{maintitle: SQL Injection Protection in PHP with Dibi}}
+{{description: How to prevent SQL injection in PHP with Dibi: parameters instead of string concatenation, form data, allowed columns, and safe sorting and pagination.}}
