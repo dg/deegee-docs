@@ -194,7 +194,7 @@ Array Modifiers
 The parameter inserted into an SQL query can also be an array. These modifiers determine how to construct the SQL statement from it:
 
 | %and   |        | `key1 = value1 AND key2 = value2 AND ...`
-| %or    |        | `key1 = value1 OR key2 = value2 OR ...`
+| %or    |        | `key1 = value1 OR key2 = value2 OR ...`, an empty array is an error since version 5.2
 | %a     | assoc  | `key1 = value1, key2 = value2, ...`
 | %in    | list   | `(val1, val2, ...)` for the `IN` operator, an empty array as `(NULL)`
 | %l     | list   | `(val1, val2, ...)`, the keys may contain modifiers
@@ -237,7 +237,17 @@ $result = $database->query('SELECT id FROM author ORDER BY %by', [
 	'id' => true, // ascending
 	'name' => false, // descending
 ]);
-// SELECT id FROM author ORDER BY `id`, `name` DESC
+// SELECT id FROM author ORDER BY `id` ASC, `name` DESC
+```
+
+To sort by an expression, use a `Dibi\Expression` object: .{data-version:5.1.3}
+
+```php
+$result = $database->query('SELECT id FROM author ORDER BY %by', [
+	$database::expression('FIELD(status, ?)', ['new', 'active']),
+	'name' => true,
+]);
+// SELECT id FROM author ORDER BY FIELD(status, 'new', 'active'), `name` ASC
 ```
 
 
@@ -360,6 +370,14 @@ $database->insert('users', $record)
 
 The rows are fetched with the same methods as [Dibi\Result |#queries] - `fetch()`, `fetchSingle()`, `fetchAll()`, `fetchPairs()`, `fetchAssoc()` - or by iterating with `foreach`. To only print the generated SQL instead of running the query, call `test()`.
 
+The query you have built can also serve as a subquery, just pass it as a parameter. `DataSource` works the same way: .{data-version:5.2}
+
+```php
+$active = $database->select('user_id')->from('orders')->where('year = ?', 2026);
+$database->query('SELECT * FROM users WHERE id IN', $active);
+// SELECT * FROM users WHERE id IN (SELECT `user_id` FROM `orders` WHERE year = 2026)
+```
+
 
 DataSource
 ==========
@@ -385,18 +403,25 @@ $rows = $ds->applyLimit(10) // one page of results
 Transaction
 ===========
 
-There are four methods for dealing with transactions:
+The simplest way is to pass a function to the `transaction()` method. When the function throws an exception, the transaction is rolled back and the exception goes on, otherwise the transaction is committed:
 
 ```php
-$database->beginTransaction();
-
-$database->commit();
-
-$database->rollback();
-
-$database->transaction(function () {
-	// some action
+$database->transaction(function ($database) {
+	$database->query('INSERT INTO orders', $order);
+	$database->query('UPDATE products SET amount = amount - 1 WHERE id = ?', $id);
 });
+```
+
+Calls can be nested. A nested transaction creates a savepoint, so when it fails and you catch the exception, only its own changes are rolled back. ODBC and Firebird have no savepoints, there the nested call is a part of the outer transaction. .{data-version:5.2}
+
+You can also control the transaction manually:
+
+```php
+$database->begin(); // begins the transaction
+
+$database->commit(); // commits it
+
+$database->rollback(); // rolls it back
 ```
 
 

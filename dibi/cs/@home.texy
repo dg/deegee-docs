@@ -194,7 +194,7 @@ Modifikátory polí
 Parametrem vkládaným do SQL dotazu může být i pole. Tyto modifikátory určují, jak z něj sestavit SQL příkaz:
 
 | %and   |        | `key1 = value1 AND key2 = value2 AND ...`
-| %or    |        | `key1 = value1 OR key2 = value2 OR ...`
+| %or    |        | `key1 = value1 OR key2 = value2 OR ...`, prázdné pole je od verze 5.2 chyba
 | %a     | assoc  | `key1 = value1, key2 = value2, ...`
 | %in    | list   | `(val1, val2, ...)` pro operátor `IN`, prázdné pole jako `(NULL)`
 | %l     | list   | `(val1, val2, ...)`, v klíčích mohou být modifikátory
@@ -237,7 +237,17 @@ $result = $database->query('SELECT id FROM author ORDER BY %by', [
 	'id' => true, // vzestupně
 	'name' => false, // sestupně
 ]);
-// SELECT id FROM author ORDER BY `id`, `name` DESC
+// SELECT id FROM author ORDER BY `id` ASC, `name` DESC
+```
+
+Podle výrazu se řadí pomocí objektu `Dibi\Expression`: .{data-version:5.1.3}
+
+```php
+$result = $database->query('SELECT id FROM author ORDER BY %by', [
+	$database::expression('FIELD(status, ?)', ['new', 'active']),
+	'name' => true,
+]);
+// SELECT id FROM author ORDER BY FIELD(status, 'new', 'active'), `name` ASC
 ```
 
 
@@ -360,6 +370,14 @@ $database->insert('users', $record)
 
 Řádky se načítají stejnými metodami jako u [Dibi\Result |#dotazy] - `fetch()`, `fetchSingle()`, `fetchAll()`, `fetchPairs()`, `fetchAssoc()` - nebo iterací přes `foreach`. Chcete-li místo vykonání dotazu jen vypsat vygenerované SQL, zavolejte `test()`.
 
+Sestavený dotaz poslouží i jako poddotaz, stačí ho předat jako parametr. Stejně funguje i `DataSource`: .{data-version:5.2}
+
+```php
+$active = $database->select('user_id')->from('orders')->where('year = ?', 2026);
+$database->query('SELECT * FROM users WHERE id IN', $active);
+// SELECT * FROM users WHERE id IN (SELECT `user_id` FROM `orders` WHERE year = 2026)
+```
+
 
 DataSource
 ==========
@@ -385,18 +403,25 @@ $rows = $ds->applyLimit(10) // jedna stránka výsledků
 Transakce
 =========
 
-Pro práci s transakcemi slouží čtveřice metod:
+Nejjednodušší je předat metodě `transaction()` funkci. Když funkce vyhodí výjimku, transakce se vrátí zpět a výjimka pokračuje dál, jinak se transakce potvrdí:
 
 ```php
-$database->beginTransaction(); // zahájení transakce
+$database->transaction(function ($database) {
+	$database->query('INSERT INTO orders', $order);
+	$database->query('UPDATE products SET amount = amount - 1 WHERE id = ?', $id);
+});
+```
+
+Volání lze vnořovat. Vnořená transakce si vytvoří savepoint, takže když selže a vy výjimku zachytíte, vrátí se jen její vlastní změny. ODBC a Firebird savepointy nemají, tam je vnořené volání součástí vnější transakce. .{data-version:5.2}
+
+Transakci můžete řídit i ručně:
+
+```php
+$database->begin(); // zahájení transakce
 
 $database->commit(); // potvrzení
 
 $database->rollback(); // vrácení zpět
-
-$database->transaction(function () {
-	// nejaka akce
-});
 ```
 
 
