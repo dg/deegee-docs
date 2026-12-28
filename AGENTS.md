@@ -8,19 +8,18 @@ This is the documentation repository for the PHP libraries of David Grudl (`gith
 
 The Nette framework itself is documented in a separate repository (`github.com/nette/docs`, published at nette.org). The conventions here are the same as there.
 
-Pages are authored in English and Czech. From those two sources they are translated into eight further languages: `de`, `es`, `fr`, `it`, `ja`, `pl`, `ru`, `tr`.
+Pages are written in English and Czech and in no other language.
 
 ## CRITICAL: Language Version Rules
 
-**All edits MUST go only into the `/cs/` and `/en/` versions, and always into both at once.**
+**Every edit goes into the `/cs/` and the `/en/` version at once.**
 
-Everything below follows from a single mechanism: the translation system maps content between languages **line by line**. Break that correspondence and the mapping silently produces wrong translations in every other mutation.
+Everything below follows from a single idea: the two versions correspond **line by line**. The checks compare them that way, and so does anybody who reviews a change or looks up what the other language says.
 
-1. **Edit only `/cs/` and `/en/`** — never touch `de`, `es`, `fr`, `it`, `ja`, `pl`, `ru`, `tr`. Those are generated, and edits there would be overwritten.
-2. **Edit both versions in the same change** — a change that lands in only one of the pair is an incomplete change.
-3. **Keep perfect line alignment** — both files must end up with the same number of lines, and the same information must sit on the same line number. Line 14 of `texy/en/syntax.texy` corresponds to line 14 of `texy/cs/syntax.texy`.
-4. **Keep the same file set** — `/cs/` and `/en/` must contain exactly the same `.texy` files. Adding a page means creating it in both.
-5. **Verify before committing** — `wc -l package/en/file.texy package/cs/file.texy` must report identical counts.
+1. **Edit both versions in the same change** — a change that lands in only one of the pair is an incomplete change.
+2. **Keep perfect line alignment** — both files must end up with the same number of lines, and the same information must sit on the same line number. Line 14 of `texy/en/syntax.texy` corresponds to line 14 of `texy/cs/syntax.texy`.
+3. **Keep the same file set** — `/cs/` and `/en/` must contain exactly the same `.texy` files. Adding a page means creating it in both.
+4. **Verify before committing** — `wc -l package/en/file.texy package/cs/file.texy` must report identical counts.
 
 Adding or removing a line therefore always means adding or removing it in both files simultaneously, blank lines included. If a sentence needs one extra line in Czech, the English version needs a matching line as well.
 
@@ -32,7 +31,6 @@ Documentation is organized by package, language and article:
 <package>/
 ├── en/              # English version
 ├── cs/              # Czech version
-├── de/, es/, ...    # Generated language variants — do not edit
 ├── files/           # Shared images and assets
 └── meta.json        # Package metadata (documented version, repo, composer name)
 ```
@@ -41,7 +39,7 @@ The `version` field in `meta.json` says which version of the package the pages d
 
 The package directory always holds the newest version. An older version that keeps its own documentation lives in a sibling directory `<package>-<version>` (`texy-3.x/`), whose `meta.json` names the package in `book`. The web makes the highest version the default one and serves the older ones at `/<lang>/<page>/<version>`.
 
-### Package Inventory (6 packages)
+### Package Inventory
 
 Each package is published on its own subdomain of deegee.dev, named after its directory, except DressCode, which has its own domain:
 
@@ -52,9 +50,6 @@ Each package is published on its own subdomain of deegee.dev, named after its di
 - `dresscode/` - DressCode, PHP code style checker and fixer built on a lossless syntax tree (https://dresscode.run)
 - `phpsyntax/` - PhpSyntax, lossless syntax tree (CST) parser for PHP (https://phpsyntax.deegee.dev)
 - `butler/` - Butler, background tasks for webhooks, cron and the command line (https://butler.deegee.dev)
-
-**Website:**
-- `www/` - Content of the main site (https://deegee.dev)
 
 **Structure notes:**
 - Every package has `@home.texy` (entry point). Most also have `@meta.texy` (metadata) and `@left-menu.texy` or `@menu.texy` (navigation).
@@ -68,13 +63,11 @@ Each package is published on its own subdomain of deegee.dev, named after its di
 quotes directly**, in any language — not `„…"`, not `«…»`, not `“…”`.
 
 Texy converts them to the correct typographic pair for the page's language during
-rendering, driven by `Texy\Config::$locales` (18 languages: bg, cs, de, el, en,
-es, fr, hu, it, ja, pl, pt, ro, ru, sk, sl, tr, uk). The same ASCII source therefore
-renders as `„text"` in German, `«text»` in Russian and `「text」` in Japanese.
+rendering, driven by `Texy\Config::$locales`.
 
 ```texy
-Mit "Initialisierung der Umgebung" meinen wir …     ← correct, Texy handles it
-Mit „Initialisierung der Umgebung" meinen wir …     ← wrong, and broken on top
+Pojmem "inicializace prostředí" myslíme …     ← correct, Texy handles it
+Pojmem „inicializace prostředí" myslíme …     ← wrong, and broken on top
 ```
 
 Why this is a rule and not a preference:
@@ -83,8 +76,8 @@ Why this is a rule and not a preference:
   U+2018) are unreliable to produce, so what usually comes out is an opening `„`
   followed by an ASCII `"` — a mismatched pair that no tool flags. This really
   happened in the Nette documentation and had to be repaired by script.
-- **Hardcoded quotes ignore the language.** A `„…"` typed into the Russian mutation
-  stays German-looking; Texy would have produced `«…»`.
+- **Hardcoded quotes ignore the language.** A `„…"` typed into an English page stays
+  Czech-looking.
 - **It keeps the source diffable and greppable.** One byte per quote, no invisible
   code points to normalize later.
 
@@ -188,6 +181,8 @@ All headings automatically generate URL anchors based on their text. This allows
 See [installation guide |getting-started#installing-claude-code] for details.
 ```
 
+**The text of a link must not contain a square bracket.** ``[#[Hook] attribute |extensions#Hooks]`` renders as literal text and no check notices it, so the code of an attribute stays outside the link: ``the `#[Hook]` attribute, see [Hooks |extensions#Hooks]``.
+
 **Custom anchors** - use `.{#anchor-name}` modifier when you need a specific anchor:
 ```texy
 Installing Claude Code .{#Installing}
@@ -226,14 +221,13 @@ Custom anchors are useful when:
 
 ## Documentation Guidelines
 
-Follow the same documentation standards as the Nette documentation:
 - Start with simple concepts, progress to advanced topics
 - Test all code examples for accuracy
 - Use clear, concise language
 - Minimal use of highlighting and special formatting
 - Adhere to Nette's coding standard in code examples
 
-English is the primary language. Use DeepL Translator for translations, which will be reviewed by contributors.
+English and Czech are written side by side, each natural in its own language, not translated from one another. If you do not write one of them, a machine translation (DeepL) will do; say so, and it will be reviewed.
 
 ## Czech Terminology Conventions
 
@@ -313,7 +307,7 @@ you improved.
 ## Before Committing
 
 1. Verify the `/cs/` and `/en/` pair has identical line counts.
-2. Run the Nette Code Checker, which validates whitespace, encoding and BOM across the repository. It also runs in CI on every push and pull request:
+2. Run the Nette Code Checker, which validates whitespace, encoding and BOM across the repository:
    ```sh
    composer create-project nette/code-checker code-checker
    code-checker/code-checker
