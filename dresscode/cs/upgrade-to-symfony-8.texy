@@ -1,0 +1,185 @@
+Přechod na Symfony 8
+********************
+
+.[perex]
+V Symfony 8 se z `$application->add()` stalo `addCommand()`, constraint už nebere pole voleb a místo `#[TaggedIterator]` nastupuje `#[AutowireIterator]`. Symfony 8.0 odstranilo prvky zavržené v řadě 7.x a vyžaduje PHP 8.4. DressCode s balíčkem `dresscode/upgrade-symfony` vás na přechod ze Symfony 7.4 na 8 připraví, ještě když na verzi 7.4 běžíte: kód rovnou přepíše na nové API a po dokončení přechodu plynule naváže tím, co zavrhlo Symfony 8.1.
+
+Data balíčku pokrývají 217 změn, které Symfony zavrhlo ve verzích 7.1 až 7.4 a ve verzi 8.0 smazalo: 152 z nich zvládne DressCode přepsat sám a zbývajících 65 ohlásí. Symfony 7.4 nabízí podle [UPGRADE-8.0.md |https://github.com/symfony/symfony/blob/8.0/UPGRADE-8.0.md] stejné možnosti, takže všechny doporučené náhrady máte k dispozici už v něm.
+
+
+Jak to vypadá
+=============
+
+Příkaz a dvě funkce aplikace na Symfony 7.4 s balíčky Symfony nastavenými na `7.4.*` v `composer.json`:
+
+```php .[before]
+class ExportCommand extends Command
+{
+	public function __construct(
+		#[TaggedIterator('app.exporter')]
+		private iterable $exporters,
+	) {
+		parent::__construct();
+	}
+
+
+	public static function getDefaultName(): ?string
+	{
+		return 'app:export';
+	}
+}
+
+
+function createApplication(ExportCommand $export): Application
+{
+	$application = new Application('shop');
+	$application->add($export);
+	return $application;
+}
+
+
+function nameConstraints(): array
+{
+	return [
+		new NotBlank(['message' => 'Fill in the name.']),
+		new Length(['min' => 3, 'max' => 50]),
+	];
+}
+```
+
+Po spuštění `dresscode upgrade today`, stále ještě na Symfony 7.4:
+
+```php .[after]
+#[AsCommand(name: 'app:export')]
+class ExportCommand extends Command
+{
+	public function __construct(
+		#[AutowireIterator('app.exporter')]
+		private iterable $exporters,
+	) {
+		parent::__construct();
+	}
+}
+
+
+function createApplication(ExportCommand $export): Application
+{
+	$application = new Application('shop');
+	$application->addCommand($export);
+	return $application;
+}
+
+
+function nameConstraints(): array
+{
+	return [
+		new NotBlank(message: 'Fill in the name.'),
+		new Length(min: 3, max: 50),
+	];
+}
+```
+
+Čtyři změny ze tří verzí Symfony 7: z `#[TaggedIterator]` je `#[AutowireIterator]` (7.1), metoda `getDefaultName()` se přestěhovala do atributu `#[AsCommand]` a volby constraintů se proměnily v pojmenované argumenty (7.3) a z `add()` se stalo `addCommand()` (7.4). DressCode přepsal i importy obou atributů a kód dál běží na 7.4.
+
+
+Krok za krokem
+==============
+
+Balíčky Symfony se zvedají naráz, takže verze v `composer.json` upravíte sami a kód pak přepíše `dresscode upgrade today`. DressCode vyžaduje ke svému běhu PHP 8.4. Pokud vaše aplikace na Symfony 7.4 běží na starším interpretu, nainstalujte DressCode globálně, společně s PHPStanem a daty pro Symfony:
+
+```shell
+composer global require dresscode/dresscode dresscode/upgrade-symfony phpstan/phpstan
+```
+
+Na PHP 8.4 a novějším může být vývojovou závislostí projektu, jak ukazuje [Instalace |upgrading-symfony#Instalace].
+
+1. Začněte na Symfony 7.4 s čistým pracovním stromem. Pusťte `dresscode upgrade today`, a pokud to poradí, ještě jednou. Projděte si hlášení, pusťte testy i PHPStan a změny commitněte.
+2. Zvedněte `require.php` alespoň na 8.4. Následující běh `upgrade today` pak navíc opraví či ohlásí konstrukce zavržené samotným PHP do verze 8.4 (viz [Přechod na novější PHP |upgrading-php]).
+3. V `composer.json` posuňte balíčky Symfony na `8.0.*`; se Symfony Flex i `extra.symfony.require`. Pusťte `composer update "symfony/*" -W --prefer-lowest` a znovu `dresscode upgrade today`, pak pusťte testy a commitněte.
+4. Stejně pokračujte na `8.1.*`. Teprve v tomto kroku DressCode přepíše, co zavrhlo 8.1, třeba základní třídu `Extension` rozšíření bundlu.
+
+.[warning]
+DressCode čte verzi každého balíčku z jeho podmínky v `composer.json`. Pokud má balíček Symfony v podmínce pouhé `*` a určení verze přenechává klíči `extra.symfony.require`, DressCode dolní mez nevidí a změny daného balíčku pouze ohlásí. Zapište konkrétní verzi přímo do podmínky, například `7.4.*`.
+
+Důvody pro použití přepínače `--prefer-lowest` a postup po jednotlivých verzích vysvětluje kapitola [Upgrade kódu |upgrade#Po jedné hlavní verzi, ručně].
+
+
+Co se přepíše
+=============
+
+Následující tabulky ukazují příklady z dat balíčku, každý ověřený během DressCode. Úplný přehled najdete přímo v datech, kde má každá komponenta svůj soubor, například [validator.neon |https://github.com/dg/dresscode-upgrade-symfony/blob/master/upgrading/validator.neon].
+
+
+Zavrženo v Symfony 7.1 až 7.4
+-----------------------------
+
+| staré API | nové API | od verze |
+|---|---|---|
+| `#[TaggedIterator('app.exporter')]` | `#[AutowireIterator('app.exporter')]` | `symfony/dependency-injection` 7.1 |
+| `new UriSigner($secret, parameter: '_sig')` | `new UriSigner($secret, hashParameter: '_sig')` | `symfony/http-foundation` 7.1 |
+| `$type->isA(TypeIdentifier::STRING)` | `$type->isIdentifiedBy(TypeIdentifier::STRING)` | `symfony/type-info` 7.2 |
+| `getDefaultName()` příkazu | `#[AsCommand(name: 'app:export')]` u třídy | `symfony/console` 7.3 |
+| `new Length(['min' => 3, 'max' => 50])` | `new Length(min: 3, max: 50)` | `symfony/validator` 7.3 |
+| `Type::iterable(Type::string(), asList: true)` | `Type::list(Type::string())` | `symfony/type-info` 7.3 |
+| `$application->add($command)` | `$application->addCommand($command)` | `symfony/console` 7.4 |
+| `Symfony\Component\Serializer\Annotation\Groups` | `Symfony\Component\Serializer\Attribute\Groups` | `symfony/serializer` 7.4 |
+| `new Crawler($html, $uri, null, true)` | `new Crawler($html, $uri, null)` | `symfony/dom-crawler` 7.4 |
+| `new MastermindsParser()` | `new NativeParser()` | `symfony/html-sanitizer` 7.4 |
+
+Plných 47 z těchto přepisů připadá na constrainty validátoru: u 46 tříd constraintů DressCode převede pole voleb na pojmenované argumenty, takže se třeba `new Choice(['a', 'b'])` promění v `new Choice(choices: ['a', 'b'])`.
+
+
+Zavrženo v Symfony 8.1 a 8.2
+----------------------------
+
+Symfony 8.1 zavrhlo dalších 37 prvků a DressCode jich 22 přepíše. Změny uplatní, jakmile `composer.json` vyžaduje 8.1; s `8.0.*` je nechá být:
+
+| staré API | nové API | od verze |
+|---|---|---|
+| `extends Symfony\Component\HttpKernel\DependencyInjection\Extension` | `extends Symfony\Component\DependencyInjection\Extension\Extension` | `symfony/http-kernel` 8.1 |
+| `new ValidatorExtension($validator, false)` | `new ValidatorExtension($validator)` | `symfony/form` 8.1 |
+| `mirror($source, $target, options: ['copy_on_windows' => $follow])` | `mirror($source, $target, options: ['follow_symlinks' => $follow])` | `symfony/filesystem` 8.1 |
+
+V datech už najdete i šest změn ohlášených pro Symfony 8.2 v [UPGRADE-8.2.md |https://github.com/symfony/symfony/blob/8.2/UPGRADE-8.2.md], které DressCode použije, jakmile projekt začne vyžadovat verzi 8.2.
+
+
+Co se jen ohlásí
+================
+
+Kde se náhrada používá jinak nebo žádná není, DressCode do kódu nesáhne: místo jen ohlásí a poradí, co tam napsat:
+
+```
+Method `Symfony\Component\HttpFoundation\Request::get()` is deprecated: read the bag the value comes from, the `attributes`, `query` or `request` property, such as `query->get()`, since symfony/http-foundation 7.4.
+Method `Symfony\Component\Security\Core\User\UserInterface::eraseCredentials()` is deprecated: there is no replacement; nothing calls it any more; leave the plain password out of `__serialize()` where the method erased it, since symfony/security-core 7.3.
+```
+
+| staré API | co místo toho | od verze |
+|---|---|---|
+| `Symfony\Component\PropertyInfo\Type` | `Symfony\Component\TypeInfo\Type`, který se staví továrnami jako `Type::int()` nebo `Type::list()` | `symfony/property-info` 7.3 |
+| `LazyGhostTrait` | `ReflectionClass::newLazyGhost()`, nativní lazy ghost z PHP 8.4 | `symfony/var-exporter` 7.3 |
+| `ConfigBuilderGenerator` a fluent config buildery | pole PHP vrácené z konfiguračního souboru | `symfony/config` 7.4 |
+| `XmlFileLoader` kontejneru | `PhpFileLoader` nebo `YamlFileLoader` s konfigurací přepsanou do PHP nebo YAMLu | `symfony/dependency-injection` 7.4 |
+| `$request->query = new InputBag($query)` | parametry query předané konstruktoru nebo `initialize()`, nebo `$request->query->set()` | `symfony/http-foundation` 8.1 |
+| `Bundle::registerCommands()` | každý příkaz jako služba s `#[AsCommand]` nebo s tagem `console.command` | `symfony/http-kernel` 8.1 |
+| `ConstraintValidatorInterface::validate()` | `validateInContext()`, které bere i kontext validace | `symfony/validator` 8.1 |
+
+Místo potlačíte komentářem `// dresscode:ignore <rozhodnutí> -- <důvod>`, nebo kód přepíšete ručně; podrobnosti rozebírá kapitola [Ruční úkoly po cestě |upgrade-plan#Ruční úkoly po cestě]. Změny konfigurace v YAMLu, šablonách Twigu ani odlišnosti v chování data z podstaty nezachytí, jejich soupis uvádí [UPGRADE-8.0.md |https://github.com/symfony/symfony/blob/8.0/UPGRADE-8.0.md].
+
+
+Symfony 7.4 LTS, nebo 8.x
+=========================
+
+Symfony 7.4 představuje verzi s dlouhodobou podporou (LTS) a vystačí si s PHP 8.2, zatímco řada 8.x vyžaduje PHP 8.4 a má kratší životní cyklus; přesné termíny uvádí přehled [Symfony 7.4 |https://symfony.com/releases/7.4].
+
+V obou případech je první krok totožný: `dresscode upgrade today` přepíše už na verzi 7.4 všechno, co zavrhla vydání 7.1 až 7.4. Aplikace zůstávající na LTS tak získá kód připravený pro API Symfony 8, nakolik data sahají, a pozdější přechod na 8.x bude menší krok.
+
+
+Kam dál
+=======
+
+- [Knihovny Symfony |upgrading-symfony], přehled všech pokrytých komponent i starších verzí.
+- [Upgrade kódu |upgrade], detailní popis příkazu `upgrade today` i [plán upgradu |upgrade-plan] s testy a commity.
+- [Přechod na novější PHP |upgrading-php], protože Symfony 8 vyžaduje PHP 8.4.
+
+{{maintitle: Přechod ze Symfony 7.4 na 8: automatický přepis kódu}}
+{{description: Upgrade ze Symfony 7.4 na 8: DressCode ještě na 7.4 přepíše Application::add() na addCommand(), volby constraintů na pojmenované argumenty a další API.}}

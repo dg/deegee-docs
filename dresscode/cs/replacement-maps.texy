@@ -38,7 +38,7 @@ Mapa zapsaná v projektu platí vždy. Mapy pracující se členy tříd (`repla
 Jak se píše člen
 ================
 
-V klíčích map pracujících se členy tříd (`replacedMembers`, `replacedCalls`, `forbiddenMembers`) se člen zapisuje v přirozené syntaxi PHP a třída musí být vždy plně kvalifikovaná:
+V klíčích map pracujících se členy tříd (`replacedMembers`, `replacedCalls`, `nette.flagsAsNamedArguments`, `forbiddenMembers`) se člen zapisuje v přirozené syntaxi PHP a třída musí být vždy plně kvalifikovaná:
 
 | zápis | co to je |
 |---|---|
@@ -250,7 +250,7 @@ forbiddenFunctions:
 
 Volání `elixir('app.css')` se ohlásí jako <code>''Function `elixir()` is forbidden: use `vite()` for an asset built by Vite.''</code>. Identifikátor zapsaný jako samostatná položka seznamu (`- dump*`) představuje položku bez doplňující věty a hláška skončí samotným názvem: volání `dumpVars($x)` se ohlásí jako <code>''Function `dumpVars()` is forbidden.''</code>. Zápis bez vysvětlující věty smí použít pouze projektová konfigurace; soubory balíčků pro upgrade musí doprovodný text uvést vždy.
 
-U položek z dat balíčků je hláška ještě přesnější. Namísto obecného slova `forbidden` použije výraz `deprecated` (pokud nainstalovaná verze knihovny daný prvek ještě obsahuje) nebo `removed` (pokud už byl definitivně smazán); u vestavěných funkcí a konstant PHP to nástroj spolehlivě pozná i v běhu bez typové analýzy. Zprávu navíc doplní o označení verze, která změnu přinesla (`, since acme/lib 3.0`), a u položek bez věty stojí samotná verze: <code>''Function `strftime()` is deprecated: since PHP 8.1.''</code>
+U položek z dat balíčků je hláška ještě přesnější. Namísto obecného slova `forbidden` použije výraz `deprecated` (pokud nainstalovaná verze knihovny daný prvek ještě obsahuje) nebo `removed` (pokud už byl definitivně smazán nebo je nově soukromý); u vestavěných funkcí a konstant PHP to nástroj spolehlivě pozná i v běhu bez typové analýzy. Zprávu navíc doplní o označení verze, která změnu přinesla (`, since acme/lib 3.0`), a u položek bez věty stojí samotná verze: <code>''Function `strftime()` is deprecated: since PHP 8.1.''</code>
 
 Klíče pro `forbiddenClasses` a `forbiddenMembers` mají naprosto shodnou syntaxi jako u ostatních map (včetně tvaru argumentů a magických metod); zápis `'Symfony\Component\HttpFoundation\Request::$query::set'` zakáže výhradně zápis do vlastnosti a čtení nechá povolené. Nahlásí se i metoda, kterou pod zakázaným jménem deklaruje potomek. Tyto mapy se skvěle hodí i pro náhrady, které mění typ nebo chování (například řetězec za výčet nebo pole za iterátor), kde by automatický přepis mohl tiše způsobit chybu.
 
@@ -268,19 +268,20 @@ forbiddenConstants:
 Soubory s daty
 ==============
 
-Knihovna nebo balíček pro upgrade nese mapy v přehledných souborech NEON (jeden soubor pro každou knihovnu) v adresáři, který ohlásí ve svém `composer.json` pomocí klíče `upgrading-dir`. DressCode automaticky projde a načte všechny soubory `*.neon` v něm. Ohlášení vypadá takto:
+Knihovna nebo balíček pro upgrade nese mapy v přehledných souborech NEON (jeden soubor pro každou knihovnu) v adresáři, který ohlásí ve svém `composer.json` pomocí klíče `upgrading-dir`. DressCode automaticky projde a načte všechny soubory `*.neon` v něm. Klíč `packages` pak vyjmenuje balíčky, kterých se data týkají:
 
 ```json
 {
 	"extra": {
 		"dresscode": {
-			"upgrading-dir": "upgrading"
+			"upgrading-dir": "upgrading",
+			"packages": ["nette/forms", "nette/http"]
 		}
 	}
 }
 ```
 
-DressCode čte tyto informace přímo z `composer.json` a z textu souborů, kód balíčku kvůli tomu vůbec nespouští. Kromě `upgrading-dir` zná DressCode v sekci `extra.dresscode` už pouze klíč `plugin` (viz [Vlastní preset a plugin |presets-and-plugins]); jakýkoliv jiný klíč přeskočí s varováním, protože jej mohl zavést novější DressCode.
+DressCode čte tyto informace přímo z `composer.json` a z textu souborů, kód balíčku kvůli tomu vůbec nespouští. Podle seznamu `packages` příkaz `dresscode upgrade today` okamžitě pozná, kterému projektu balíček chybí, a nabídne jeho instalaci (zatím výhradně pro balíčky od vendoru `dresscode`). Seznam proto musí jmenovat přesně ty knihovny, o kterých soubory pojednávají; celý vendor v něm lze zapsat s lomítkem na konci (`nette/`). Kromě `upgrading-dir` a `packages` zná DressCode v sekci `extra.dresscode` už pouze klíč `plugin` (viz [níže |#Balíček pro upgrade ekosystému]); jakýkoliv jiný klíč přeskočí s varováním, protože jej mohl zavést novější DressCode.
 
 Soubor začíná klíčem `package` se jménem balíčku, jehož verze popisuje, a pokračuje sekcemi `since <verze>`. Balíčkem může být i samotné `php`: přesně takto DressCode v souboru `src/Rules/Upgrading/php.neon` spravuje data o prvcích zavržených v jazyce PHP, přičemž jejich platnost porovnává s verzí PHP v projektu:
 
@@ -301,19 +302,20 @@ since 3.2.1:
 
 - **Soubor nedefinuje záměr.** Co jedna verze nabídne jako modernější alternativu, se v některé z dalších verzí obvykle stane oficiálně zavrženým prvkem a přesný časový okamžik určuje právě sekce `since <verze>`. Data se uplatní ve chvíli, kdy projekt povolí `upgrading.packages: yes`, což dělají [sady |configuration#Standardy a sady] `deprecations` i `modernizations`. Data pro samotné PHP aktivuje požadavek `upgrading.php.deprecatedApi: forbidden`, který obsahuje sada `deprecations` i standard `nette`.
 - **Sekce pište sestupně od nejnovější verze**, přesně tak, jak je píšou i průvodci upgradem. Sekce se slučují podle verzí bez ohledu na pořadí v souboru a novější verze má vždy rozhodující slovo.
-- **Která sekce se uplatní**, o tom rozhoduje nejnižší verze, kterou povolují podmínky projektu v `composer.json`: platí sekce, na které tato verze dosáhne.
+- **Která sekce se uplatní**, o tom rozhoduje nejnižší verze, kterou povolují podmínky projektu v `composer.json`: platí sekce, na které tato verze dosáhne, viz [Rozhodují dolní meze |upgrade#Rozhodují dolní meze].
+- **Změna přenesená do starší řady** (opravná verze 3.0.26 vyšla až po 3.1.0, která změnu nemá) uvede verzi pro každou řadu, nejstarší první: `since 3.0.26 3.1.2` platí v řadě 3.0 od 3.0.26, v řadě 3.1 od 3.1.2 a v každé vyšší řadě od jejího začátku; řada mezi uvedenými nebo pod první změnu nemá. Měla-li vyšší řada změnu od začátku a do starší se přenesla z ní, uvede se její začátek: `since 3.0.25 3.1`.
 - **Oprava platná i ve starší verzi**, než jakou nese název sekce, se označí klíčem `from`, např. `{write: …, from: '8.0'}`. Funkce `curl_close()` nedělá od PHP 8.0 vůbec nic, ale oficiálně zavržena byla až v PHP 8.5. V sekci `since 8.5` je proto zapsána jako `'curl_close($handle)': {write: removed, from: '8.0'}` a z kódu bezpečně zmizí v každém projektu, jehož minimální verze dosahuje alespoň na PHP 8.0.
 - **Verze** se píše bez nadbytečných nul na konci (`since 3.1`), a klíč `since 3.10` je textový řetězec, takže jej parser nezamění za číslo 3.1.
 - **Prvek, který novější verze vzala zpět**, získá v příslušné sekci hodnotu `keep` (případně i výslovný zákaz jako `IMAGE_MIME_TYPES` v ukázce výše).
 - **Řetěz přejmenování** napříč více verzemi zapisujte po jednotlivých krocích: nejprve `REALPATH` na `Realpath` a v další verzi `Realpath` na `RealPath`; kód se automaticky přepíše rovnou na konec řetězu.
 
-Soubor pouze plní jednotlivé mapy, takže sekce obsahující namísto mapy skalární hodnotu (např. `true`) je neplatná. Mapy jádra jmenuje soubor zkráceně (`replacedCalls`), mapy pluginů plnou cestou rozhodnutí (`acme.flagsAsNamedArguments`); neznámou mapu DressCode přeskočí s varováním. Jedinou výjimku tvoří pravidla pluginu, který je součástí stejného balíčku: soubor může jeho požadavek přímo aktivovat uvedením cesty rozhodnutí a požadované hodnoty v sekci verze, od které je přepis správný:
+Soubor pouze plní jednotlivé mapy, takže sekce obsahující namísto mapy skalární hodnotu (např. `true`) je neplatná. Mapy jádra jmenuje soubor zkráceně (`replacedCalls`), mapy pluginů plnou cestou rozhodnutí (`nette.flagsAsNamedArguments`); neznámou mapu DressCode přeskočí s varováním. Jedinou výjimku tvoří pravidla pluginu, který je součástí stejného balíčku: soubor může jeho požadavek přímo aktivovat uvedením cesty rozhodnutí a požadované hodnoty v sekci verze, od které je přepis správný:
 
 ```neon
-package: acme/framework
+package: laravel/framework
 
 since 12.4:
-	acme.scopeAttribute: required
+	laravel.scopeAttribute: required
 ```
 
 Požadavek začne platit ve chvíli, kdy na danou sekci dosáhne nejnižší verze z `composer.json` projektu; sekce nad touto mezí jej neaktivuje a nic nehlásí. Zápis požadavku patřícího jádru nebo cizímu pluginu skončí chybou, protože balíček nemá právo rozhodovat o obecném stylu kódu v projektu.
@@ -330,7 +332,11 @@ Třída `DressCode\Testing\UpgradingTester` slouží k automatickému ověření
 Assert::same([], DressCode\Testing\UpgradingTester::collectProblems(__DIR__ . '/../upgrading/forms.neon', __DIR__ . '/..'));
 ```
 
-Balíček s vlastními pravidly předá jejich třídy ve třetím argumentu, aby soubor směl plnit jejich specifické mapy.
+Balíček s vlastními pravidly předá jejich třídy ve třetím argumentu, aby soubor směl plnit jejich specifické mapy. Metoda `collectPackageProblems()` vzájemně porovná seznam `packages` se soubory na disku v obou směrech: odhalí knihovnu, o které soubor mluví, ale chybí v seznamu, i knihovnu ze seznamu, pro kterou neexistuje žádný soubor.
+
+```php
+Assert::same([], DressCode\Testing\UpgradingTester::collectPackageProblems(__DIR__ . '/..'));
+```
 
 Nejlepším testem funkčnosti je však reálný vzorek: kus kódu ve starém API zapsaný tak, jak jej reálně tvoří vývojáři, a jeho očekávaná opravená podoba s hláškami. Na něm okamžitě uvidíte, co data opravdu udělají, i to, co by udělala špatně. Metoda `runSample()` vzorek opraví přesně tak, jak by jej zpracoval reálný projekt se zapnutými daty: uplatní se všechny sekce odpovídající nainstalované verzi knihovny a typy dodá PHPStan projektu (proto se kód dočasně zapíše do složky `temp/` v kořeni projektu). Požadavky pravidel balíčku se aktivují automaticky podle sekcí; doplňující rozhodnutí můžete předat ve třetím argumentu, po sekcích jako v konfiguraci. Metoda vrátí opravený kód v `$result->output` a seznam nálezů v `$result->violations`:
 
@@ -340,5 +346,51 @@ $result = DressCode\Testing\UpgradingTester::runSample($code, __DIR__ . '/..', n
 Assert::matchFile(__DIR__ . '/samples/forms.expected', $result->output);
 ```
 
+
+Balíček pro upgrade ekosystému
+==============================
+
+Data pro upgrade celého ekosystému patří do jednoho samostatného balíčku. Oficiální balíčky od vendoru `dresscode` nesou označení `dresscode/upgrade-<ekosystém>`: `dresscode/upgrade-nette`, `dresscode/upgrade-symfony`, `dresscode/upgrade-laravel` či `dresscode/upgrade-deegee` (pro Dibi a Texy). Knihovna samotná tak nemusí data udržovat a balíček může doplňovat podporu i pro starší historické verze, pro které už nová vydání nevzniknou. Struktura takového balíčku vypadá následovně:
+
+- `composer.json` s typem `dresscode-plugin`, přímou závislostí na `dresscode/dresscode`, knihovnami daného ekosystému v `require-dev` (validace dat vyžaduje jejich přítomnost) a s klíči `upgrading-dir` a `packages` v sekci `extra.dresscode`,
+- adresář `upgrading/` obsahující jeden přehledný NEON soubor pro každou knihovnu,
+- automatické testy: kontrola integrity každého souboru a seznamu `packages` přes `UpgradingTester` a integrační vzorek pro každou knihovnu,
+- specifická pravidla s kódem tam, kde změnu nelze popsat pouhou deklarativní mapou. Balíček je registruje prostřednictvím třídy [pluginu |presets-and-plugins] pod klíčem `extra.dresscode.plugin` a jejich rozhodnutí leží v sekci pojmenované podle pluginu (např. `nette.flagsAsNamedArguments`). Při běhu `check` a `fix` je projekt aktivuje uvedením balíčku v `use`; příkaz `dresscode upgrade today` si je načte automaticky.
+
+```json
+{
+	"type": "dresscode-plugin",
+	"extra": {
+		"dresscode": {
+			"plugin": "DressCodeUpgrade\\Nette\\Plugin",
+			"upgrading-dir": "upgrading",
+			"packages": ["nette/forms", "nette/http"]
+		}
+	}
+}
+```
+
+Seznam souborů s daty není součástí kódu pluginu záměrně, data se totiž načítají bez spouštění PHP kódu balíčku. Samotný plugin se načte výhradně tehdy, když jej projekt výslovně povolí. Data plní mapy pravidel balíčku naprosto stejně jako vestavěné mapy jádra a požadavky se aktivují od verze, od níž je přepis platný (např. `nette.linkArguments` od verze `nette/application` 3.3), obojí tam, kde projekt povolí `upgrading.packages: yes`. Projekt je tedy nemusí zapínat ručně, automaticky je získá příkaz `dresscode upgrade today` i obě sady.
+
+Vzorovou referenční implementací je balíček [dresscode/upgrade-nette |https://github.com/dg/dresscode-upgrade-nette].
+
+
+nette.flagsAsNamedArguments
+===========================
+
+Řeší metody, které namísto bitových příznaků (flags) nově přebírají moderní pojmenované argumenty. Mapa nepatří přímo jádru DressCode, přináší ji se svým pravidlem balíček `dresscode/upgrade-nette`, protože příklady takové změny má zatím jen Nette. V konfiguraci projektu proto sídlí v sekci `nette` pod názvem `flagsAsNamedArguments`. Klíč představuje volání se zástupným symbolem příznaků na konci (případně těsně před `...`); hodnota mapuje jednotlivé bitové konstanty na konkrétní pojmenované argumenty:
+
+```neon
+nette.flagsAsNamedArguments:
+	'Nette\Utils\Json::encode($value, $flags)':
+		Nette\Utils\Json::PRETTY: {pretty: true}
+		Nette\Utils\Json::ESCAPE_UNICODE: {asciiSafe: true}
+	'Nette\Utils\Strings::split($subject, $pattern, $flags, ...)':
+		PREG_SPLIT_NO_EMPTY: {skipEmpty: true}
+		PREG_SPLIT_DELIM_CAPTURE: {}
+```
+
+Zápis `Json::encode($data, Json::PRETTY | Json::ESCAPE_UNICODE)` se přehledně transformuje na `Json::encode($data, pretty: true, asciiSafe: true)`. Konstanta se bezpečně pozná podle třídy, která ji deklaruje, takže podmínce vyhoví i `self::PRETTY` či `$json::PRETTY`. Prázdná hodnota `{}` označuje příznak, který metoda nově uplatňuje automaticky vždy. Běžný poziční argument stojící za příznaky získá název svého parametru. Příznak, který mapa nezná, nebo dynamická proměnná na místě příznaků se pouze nahlásí; literál na tomto místě (např. `true` či `0`) značí, že kód už nové API používá, a zůstane netknutý. Když na volání sedí víc klíčů, uplatní se první podle pořadí v mapě.
+
 {{maintitle: Mapy náhrad: jak popsat změnu API pro upgrade PHP kódu}}
-{{description: Reference map, podle kterých DressCode přepisuje PHP kód na nové API: zápis členu a tvaru argumentů, výraz PHP jako náhrada, soubory s daty knihoven.}}
+{{description: Reference map, podle kterých DressCode přepisuje PHP kód na nové API: zápis členu a tvaru argumentů, výraz PHP jako náhrada, soubory s daty a balíček pro upgrade.}}

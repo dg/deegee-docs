@@ -1,0 +1,254 @@
+Plán upgradu krok za krokem
+***************************
+
+.[perex]
+Kolik práce dá přechod na novější Nette, Symfony, Laravel nebo novou verzi PHP? DressCode to přesně změří dřív, než ve vašem kódu sáhne na jediný řádek: spočítá, co zvládne přepsat sám, co musí počkat až na navýšení závislostí v `composer.json` a co vyžaduje ruční zásah. Pak sestaví plán krok za krokem a provede ho, včetně aktualizace balíčků přes Composer. A když mu řeknete, jak spustit vaše testy, vrátí zpět každý krok, po kterém některý z nich selže.
+
+Celý proces stojí na třech příkazech: `dresscode upgrade estimate` změří rozsah prací, `upgrade plan` sestaví plán a `upgrade run` jej provede. Co upgrade s kódem udělá, odkud DressCode ví, co se změnilo, i kratší cestu, když už jste verze zvedli sami, popisuje stránka [Upgrade kódu |upgrade]. Všechny přepínače najdete v [referenci příkazové řádky |cli#upgrade].
+
+
+Než začnete
+===========
+
+DressCode vyžaduje ke svému běhu PHP 8.4, takže pro aplikaci na starším PHP nebo na Nette 3 ho nainstalujte globálně spolu s PHPStanem a balíčkem pro upgrade, jak popisuje část [Kde DressCode běží |upgrade#Kde DressCode běží].
+
+Plán přepisuje kód ve stylu, který drží konfigurace projektu, takže potřebuje soubor `dresscode.neon`. Pokud ho projekt ještě nemá, změří ho z vašeho kódu [`dresscode init` |generate-configuration]; bez konfigurace `upgrade run` odmítne začít. A začněte s čistým pracovním stromem v Gitu, ať se změny upgradu nesmíchají s rozdělanou prací.
+
+
+Kolik práce upgrade dá
+======================
+
+Představte si aplikaci na Nette 3, kterou převádíte na `nette/utils` 4.0. K odhadu pracnosti stačí zadat cílový balíček a požadovanou verzi, případně slovo `php` a verzi PHP:
+
+```shell
+dresscode upgrade estimate nette/utils 4.0
+```
+
+/--pre .[terminal]
+DRESS|CODE 1.5.0
+Config     /var/www/shop/dresscode.neon
+Upgrade    nette/utils 4.0 over 3 files, an estimate: nothing was changed
+
+Must change, 12 findings, all fixed by DressCode
+  nette/utils  10 findings in 3 files    fixed by DressCode, once ^4.0 is installed
+  nette/utils  2 findings in 1 file      fixed by DressCode, already on ^3.2
+
+Right now  `dresscode upgrade today` can rewrite 2 of these, on the versions you have
+Composer   nette/utils 4.0: nothing in the lock refuses it
+Versions   `nette/utils` v3.2.10 => v4.0.12
+Rules for  `nette/application` up to 3.3, `nette/component-model` up to 3.2, `nette/http` up to 3.4,
+           `nette/routing` up to 3.1.4, `nette/utils` up to 4.1.5, `php` up to 8.6
+
+Next       `dresscode upgrade plan nette/utils 4.0` orders this into steps you can run
+\--
+
+Každý řádek výstupu představuje jedno téma: buď knihovnu, o které má DressCode [data pro upgrade |upgrading-libraries] (zde `nette/utils`), nebo konkrétní [rozhodnutí |configuration] pro změnu, kterou data nepokrývají. Za názvem tématu vidíte počet nálezů, tedy míst vyžadujících úpravu, počet dotčených souborů a dvě charakteristiky změn.
+
+První údaj určuje, **kdy** je bezpečné dané místo přepsat. Příznak `already on ^3.2` znamená, že nová podoba kódu funguje už na verzích, které váš `composer.json` povoluje dnes (zde `^3.2`), a DressCode ji může upravit okamžitě. Naopak místo s označením `once ^4.0 is installed` musí počkat, až zvednete verzi v Composeru, protože kód napsaný pro nové API by na té staré zhavaroval. Jedna knihovna se proto může objevit na obou řádcích: metodu `Arrays::searchKey()` zavrhlo Nette už v řadě 3 a její náhrada `getKeyOffset()` existuje od verze 3.2, zatímco `Strings::startsWith()` zmizelo až ve verzi 4.0.
+
+Druhý údaj určuje, **kdo** úpravu provede. Místa označená `fixed by DressCode` vyřeší DressCode zcela sám. Položky `left to you` představují ruční úkoly pro vývojáře: místa, kde vhodnou náhradu musí vybrat člověk (hláška přesně poradí, co napsat). Stav `waiting for the types` čeká na [typovou analýzu z PHPStanu |phpstan-types] a `waiting for certain names` na [jistotu ohledně toho |php-functions-in-namespaces#name-resolution], kterou funkci kód ve skutečnosti volá.
+
+Řádek `Right now` ukazuje, co dokáže příkaz [`upgrade today` |upgrade#Když už jste verze zvedli] přepsat hned teď. Řádek `Composer` hlásí případné konflikty v `composer.lock`: pokud cílovou verzi blokuje jiný balíček, uvidíte ho zde i s jeho omezující podmínkou. Řádek `Versions` ukáže, které balíčky by se po zvednutí verze posunuly na novou hlavní verzi (podle zkušebního běhu Composeru). Řádek `Rules for` shrnuje knihovny, pro které má DressCode data k dispozici, a jejich maximální pokryté verze, a poslední řádek `Next` vám nabídne příkaz, kterým z odhadu vznikne plán.
+
+Příkaz pro odhad je čistě pasivní a v souborech nic nemění. Bez zadání cíle navrhne nejnovější verze z dostupných dat; příkaz `dresscode upgrade estimate php` udělá totéž čistě pro samotné PHP.
+
+V interaktivním terminálu se nástroj zeptá na zapojení statické typové analýzy, protože typy rozhodují o tom, na jakém objektu se která metoda volá. Přepínač `--types` typy zapne bez ptaní a `--no-types` změří kód bez nich (místa závislá na typech pak spadnou do kategorie `unknown types`).
+
+.[note]
+Odhad se ptá Packagistu, jaké balíčky pro upgrade existují (viz [Chybějící data |upgrade#Chybějící data]), a Composeru, zda cílovou verzi neblokuje lock a co by se posunulo; poslední dotaz potřebuje síť a přepínač `--offline` ho přeskočí. Přechod na verzi, kam data nesahají, nese označení `(no data)` a knihovna, kterou data pokrývají jen do nižší minoritní verze, poznámku `(data up to 4.1)`. Soubory, které kontrola nepřečte, třeba proto, že je nejde naparsovat, se objeví pod `Unverified` a jejich nálezy se nezapočítají. Když odhad některý soubor nezpracuje, chybějí mu data pro upgrade nebo nedostane odpověď od Composeru, skončí s exit kódem 2, aby nikdo neúplný odhad nepovažoval za hotový.
+
+
+Plán upgradu
+============
+
+Příkaz `upgrade plan` nejprve zopakuje odhad pracnosti a za něj vypíše strukturovaný plán rozdělený do kroků; přepínač `--save` tento plán rovnou uloží na disk. Výstup níže odhad zkracuje pomocí `...`:
+
+```shell
+dresscode upgrade plan nette/utils 4.0 --save
+```
+
+/--pre .[terminal]
+DRESS|CODE 1.5.0
+Config     /var/www/shop/dresscode.neon
+Upgrade    nette/utils 4.0 over 3 files, an estimate: nothing was changed
+...
+Mode       application, `composer.json` gives the type `project`
+Plan       nette/utils 4.0
+  1  fix       works on the versions allowed today  nette/utils
+  2  composer  raise nette/utils to ^4.0
+  3  fix       needs the targets                    nette/utils
+  4  composer  update to the newest versions
+Tests      not run, no `--test-command` given
+Saved      dresscode-upgrade.neon
+Next       `dresscode upgrade run` carries out the plan saved, step by step
+\--
+
+Plán postupuje od úprav kompatibilních už se stávajícími verzemi (takzvaný **most**), přes navýšení verzí v `composer.json`, až po přepis kódu na nové API (takzvaný **skok**). Následuje úklid kódu psaného pro staré verze (například podmínek `PHP_VERSION_ID < 80100`, které po přechodu na PHP 8.4 už nikdy neplatí) a volitelný krok se sadou `modernizations` pro využití nové syntaxe PHP. V naší ukázce tyto kroky chybí, protože pro ně v kódu nic není. Plán aplikace končí aktualizací balíčků na nejnovější povolené verze; řádek `Mode` říká, že jde o aplikaci, a proč. U knihoven postupuje DressCode odlišně (viz [níže |#Knihovna rozšiřuje, nezvedá]).
+
+Vygenerovaný soubor `dresscode-upgrade.neon` v kořeni projektu je standardní NEON a patří do Gitu: celý tým jej může zrevidovat, vybraný krok přeskočit zápisem `skip: true`, zúžit témata nebo připojit příkaz pro testy. DressCode čte plán striktně, takže překlep v něm ohlásí, místo aby potichu pozměnil průběh upgradu. Každý krok představuje recept, nikoliv neměnný výsledek: definuje témata k opravě a způsob zvednutí závislostí, a kolik míst se změní, spočítá až ve chvíli, kdy na něj reálně dojde:
+
+```neon
+version: 1
+
+targets:
+	nette/utils: '4.0'
+
+steps:
+	-
+		title: works on the versions allowed today
+		kind: fix
+		topics:
+			- nette/utils
+
+	-
+		title: raise nette/utils to ^4.0
+		kind: composer
+		require:
+			nette/utils: ^4.0
+
+	-
+		title: needs the targets
+		kind: fix
+		topics:
+			- nette/utils
+
+	-
+		title: update to the newest versions
+		kind: update
+```
+
+Krok `kind: update` aktualizuje balíčky na nejnovější vydání v rámci povolených mantinelů a končí ve chvíli, kdy `composer update --dry-run` nehlásí žádné další změny.
+
+.[note]
+Před krokem, který v danou chvíli nelze provést, se zařadí ruční krok označený jako `manual`. Pokud například cílovou verzi blokuje závislost v locku, plán začne příkazem k nalezení příčiny, třeba `composer why-not nette/utils 4.0`. Spuštění plánu se u takového bodu zastaví s exit kódem 4 a pokračuje teprve tehdy, až Composer potvrdí vyřešení konfliktu. U projektu bez `composer.lock` se Composeru nelze zeptat, takže běh čeká stejně; krok, o kterém s jistotou víte, že je volný, obejdete zápisem `skip: true`. Co odhad nedokázal posoudit, uloží plán pod klíč `estimate` (nezpracované soubory pod `unprocessed`, chybějící balíčky pro upgrade pod `missingData`); běh vás na tyto neznámé předem upozorní a na závěr zkontroluje celý projekt.
+
+
+Provedení plánu
+===============
+
+Příkaz `upgrade run` se zadaným cílem plán uloží a rovnou provede; bez argumentů spustí existující uložený plán. Každé téma se upravuje samostatně a ve stylu, který váš kód drží. Takhle vypadá výstup `dresscode upgrade run` pro plán výše:
+
+/--pre .[terminal]
+DRESS|CODE 1.5.0
+Config     /var/www/shop/dresscode.neon
+Step 1     nette/utils 1 file
+Waiting    step 2, raise nette/utils to ^4.0: run `composer require "nette/utils:^4.0" -W --prefer-lowest --minimal-changes`, then `dresscode upgrade run`
+\--
+
+Krok mostu proběhl a běh se zastavil před zásahem do Composeru, protože mimo interaktivní terminál soubory balíčků bez svolení neupravuje. V interaktivním terminálu vám ukáže plánované změny a požádá o potvrzení před úpravou `composer.json` a aktualizací závislostí; mimo terminál pokračuje pouze s přepínačem `--yes`. Jinak nechá Composer netknutý, vypíše přesný příkaz `composer require` a skončí s exit kódem 4 na znamení, že čeká na externí akci. Composer můžete spustit v terminálu sami a pak znovu zavolat `upgrade run`. S přepínačem `--yes` běh plynule naváže:
+
+/--pre .[terminal]
+DRESS|CODE 1.5.0
+Config     /var/www/shop/dresscode.neon
+Warning    The working tree has changes of its own, which the changes of the upgrade mix with.
+Composer   raise nette/utils to ^4.0, which changes:
+  - Upgrading nette/utils (v3.2.10 => v4.0.12)
+Composer   update to the newest versions, which changes:
+  - Upgrading nette/application (v3.1.15 => v3.3.1)
+  - Upgrading nette/component-model (v3.0.3 => v4.0.2)
+  - Upgrading nette/http (v3.2.4 => v3.4.3)
+  - Upgrading nette/routing (v3.0.5 => v3.1.5)
+  - Upgrading nette/utils (v4.0.12 => v4.1.7)
+Step 1     nette/utils left nothing to fix
+Step 3     nette/utils 3 files
+UPGRADED  4 steps done, and the final check finds nothing more to upgrade, no tests run
+\--
+
+Varování nahoře upozorňuje na to, že úpravy z kroku 1 ještě nebyly commitnuté, takže by se smíchaly se změnami samotného skoku. Když po každém zastavení změny commitnete, varování zmizí.
+
+Composer instaluje nejnižší verze, které nové podmínky dovolují (`--prefer-lowest --minimal-changes`), protože kód je v této fázi psaný pro ně a DressCode z nich čte anotace `@deprecated` (viz [Rozhodují dolní meze |upgrade#Rozhodují dolní meze]). Verze se známou bezpečnostní chybou přitom Composer od verze 2.9 odmítá, a proto se tu `nette/utils` posunulo na 4.0.12, a ne na 4.0.0. Ostatní balíčky se posunou jen natolik, nakolik je to nutné, a pokud by změna měla některý balíček vrátit na nižší verzi vůči locku, DressCode na to před potvrzením výslovně upozorní. Kroky zvedající verzi PHP upraví i hodnotu `config.platform.php`, pokud je definovaná.
+
+Nejnovější verze balíčků přijdou až v závěrečném kroku (`update to the newest versions`), který se testuje stejně jako každý jiný; jeho přeskočením přes `skip: true` zůstanou nainstalované nejnižší kompatibilní verze, což závěrečný report poznamená. Řádek `UPGRADED` ohlásí dokončené i přeskočené kroky a potvrdí, že závěrečná kontrola celého projektu nenašla žádné další použití zastaralého API, viz [níže |#Ruční úkoly po cestě]. Jak kód po úpravě vypadá, ukazuje [příklad na stránce Upgrade kódu |upgrade#Jak to vypadá].
+
+Všimněte si, že krok 1 už při druhém spuštění neměnil vůbec nic. DressCode totiž pozná aktuální stav přímo z kódu a `composer.lock`, nikoliv ze stavových souborů: téma, které nemá co přepisovat, je hotové, a krok Composeru je splněný, jakmile `composer.json` podmínku obsahuje a nainstalovaná verze jí odpovídá. Příkaz `upgrade run` proto naváže i tehdy, když commity v Gitu přeskupíte či sloučíte nebo když Composer spustíte ručně.
+
+.[note]
+Po aktualizaci přes Composer pokračuje provádění v novém procesu DressCode, aby navazující přepisy, testy i závěrečná kontrola ihned viděly aktualizovaný adresář `vendor/` včetně nových pluginů a dat pro upgrade. Výjimkou je situace, kdy DressCode běží uvnitř jiného nástroje, který čte jeho výstup: tam nový proces nespouští, po dokončení Composeru se zastaví s exit kódem 4 a vyzve k novému spuštění `dresscode upgrade run`.
+
+
+Testy a commity
+---------------
+
+DressCode spustí vaše testy pouze tehdy, když mu výslovně řeknete jak. Přepínač `--test-command` přebírá testovací příkaz projektu, kde `{junit}` slouží jako zástupný symbol pro soubor reportu JUnit XML (formát, který přímo podporuje Nette Tester i PHPUnit):
+
+```shell
+dresscode upgrade run nette/utils 4.0 --test-command "vendor/bin/tester tests -o junit:{junit}"
+```
+
+Před provedením prvního kroku DressCode testy spustí a zaznamená, které z nich prošly. Pokud dříve procházející test po některém kroku selže, je přeskočen nebo zmizí, vrátí DressCode úpravy souborů daného kroku bajt po bajtu zpět (soubory, které jste mezitím sami ručně upravili, nechá netknuté) a skončí s exit kódem 1. Závislosti upravené v Composeru však zůstanou zvednuté; výstup je vyjmenuje pod `Raised` a vrátíte je příkazem `dresscode upgrade abort` (viz [níže |#Přerušený běh a návrat zpět]).
+
+Pro nízkorizikové dílčí kroky můžete předat rychlejší sadu testů přes `--quick-test-command`; i ta se porovnává se svými vlastními výsledky z doby před prvním krokem, zatímco celá sada běží po velkém skoku a po posledním kroku. Který příkaz běží po kterém kroku, říká řádek `Tests` v plánu.
+
+.[note]
+Běh testů, který nevygeneruje platný report JUnit nebo překročí časový limit, se vždy považuje za selhání, nikdy za úspěch. Pokud testy neproběhnou ani před začátkem kroku 1, provádění se zastaví před změnou jakýchkoliv souborů s exit kódem 2 a uvedením důvodu. Řádek `Tests` běhu říká, s čím se testy porovnávaly: kdy před prvním krokem běžely a kolik jich neprošlo už tehdy, protože stav bez nových selhání neznamená, že všechny testy procházejí. Testovací příkaz bez `{junit}` nástroj odmítne při sestavování plánu i v ručně upraveném souboru plánu.
+
+Commity nechává DressCode standardně na vás. S přepínačem `--commit` vytvoří oddělený Git commit pro každé téma, jakmile jeho krok projde testy. Commity skládá přímo z výstupů tématu přes vlastní index Gitu bez zásahu do pracovního stromu, a všechny repozitářové Git hooky proběhnou normálně. Vlastní commity dostanou i aktualizace závislostí v Composeru (pokud `composer.json` a lock nejsou v `.gitignore`), aby je další běh nepovažoval za rozdělanou práci. Protože commity zachycují celé soubory, `--commit` se předem odmítne, pokud sledované soubory nesou necommitnuté změny nebo když Git nenajde repozitář.
+
+.[note]
+Když soubor po zapsání krokem upraví někdo zvenčí (ať už testy, nebo vy sami), automatický commit by uložil neověřený kód. V takové situaci zůstane krok v pracovním stromu necommitnutý a DressCode vás vyzve k ručnímu commitu. Pokud Git commit odmítne (například kvůli pre-commit hooku), běh se zastaví s exit kódem 2 a vypíše, co zůstalo necommitnuté a která témata kroku už commitnul. Krok, po kterém zůstaly nezpracované soubory, zůstane necommitnutý, dokud je pozdější běh nezpracuje a necommitne krok celý. Pokud soubor plánu upravíte tak, že krok dělá něco jiného, běh odmítne pokračovat: změny kroku commitněte sami a pomocí `upgrade run --discard` nechte běh na tento krok zapomenout.
+
+
+Ruční úkoly po cestě
+--------------------
+
+Co automatická oprava nedokáže vyřešit, vypíše běh pod kroky jako ruční úkol (řádek `Manual`), včetně souřadnic v souboru a pokynu, co napsat místo toho. Při více než dvaceti úkolech je běh pouze spočítá podle témat a celý seznam vydá `dresscode upgrade tasks`. Dokud v projektu jakýkoliv ruční úkol zůstává, provádění se po velkém skoku i na konci plánu zastaví s exit kódem 1; plán je hotový až ve chvíli, kdy nezbývá žádný. Každé místo upravte ručně, nebo stávající kód potvrďte komentářem s vysvětlením, a spusťte `upgrade run` znovu:
+
+```php
+// dresscode:ignore upgrading.php.deprecatedApi -- the report needs the locale of the server
+$month = strftime('%B');
+```
+
+Řádkové potlačení s důvodem je hned vidět v diffu při code review, takže kolegové důvod jasně pochopí. Místa, která chcete ponechat napořád, můžete přidat i do své [baseline |suppressions-and-baseline].
+
+Příkaz `dresscode upgrade tasks` projde kód proti uloženému plánu a vypíše všechny zbývající ruční úkoly (včetně těch odhalených celkovou kontrolou na konci plánu), aniž by cokoliv měnil. Pod hlavičkou `Exceptions` upozorní na komentáře `dresscode:ignore` bez vysvětlujícího důvodu, které úkoly jen odsouvají a neberou se jako uznané výjimky, a u rizikových oprav podrobně popíše, na co oprava čeká a jak ji schválit. Dokud v projektu zůstávají úkoly nebo komentáře bez důvodu, příkaz končí s exit kódem 1, takže se skvěle hodí do CI. Dokud navýšení závislostí z plánu neproběhlo, vypisuje jen to, co lze udělat s verzemi, které projekt vyžaduje dnes, a na posledním řádku jmenuje krok, na který čeká (`OK  no manual task before step 2, raise php to ^8.4`; v JSON dokumentu pod `due`).
+
+Na konci plánu DressCode zkontroluje celý projekt sadou `deprecations`, nad rámec témat z původního odhadu. V tomto souhrnném průchodu se teprve může ukázat nově zastaralé API u knihoven aktualizovaných v krocích Composeru. Pokud se objeví nálezy, běh skončí s exit kódem 1 a vypíše soubory pro [`dresscode upgrade today` |upgrade#Když už jste verze zvedli] nebo zbývající ruční úkoly. Po jejich vyřešení spusťte `upgrade run` znovu. Plán dokončený bez části dat pro upgrade to oznámí na posledním řádku.
+
+Soubor, který nelze zpracovat (například pro syntaktickou chybu), se vypíše pod `Unverified` a provádění se po daném kroku zastaví s exit kódem 2, protože neúplný běh nelze považovat za úspěšný.
+
+
+Přerušený běh a návrat zpět
+---------------------------
+
+Když běh přerušíte uprostřed kroku, část souborů už může být na disku upravená. Další spuštění je vypíše a zastaví se bez další práce: můžete je vrátit příkazem `dresscode upgrade abort`, nebo pokračovat od aktuálního stavu na disku přes `upgrade run --discard`. Stejně se pozastaví i `upgrade plan --save`, aby nový plán nepřepsal stav z nedokončeného kroku.
+
+Příkaz `dresscode upgrade abort` obnoví vše uložené pro návrat: vrátí soubory upravené během přerušeného kroku, obnoví `composer.json` i `composer.lock` do přesného stavu před první aktualizací Composeru a spustí `composer install`, aby adresář `vendor` odpovídal obnovenému `composer.lock`. Soubory, které jste mezitím upravili ručně, nechá netknuté a vypíše pod `Left`. Spusťte `upgrade abort --dry-run`, abyste si bez zápisu prohlédli, co by se obnovilo.
+
+.[note]
+Tyto zálohy se drží až do chvíle, kdy úspěšně skončí navazující krok po aktualizaci závislostí, a soubory Composeru se obnoví, i když leží výše než konfigurační adresář. Kdykoliv se běh zastaví s upravenými soubory Composeru (třeba když po aktualizaci spadnou testy nebo Composer havaruje), vypíše je na řádku `Raised`; selhání Composeru ohlásí spolu s posledním řádkem jeho výstupu a cestou k podrobnému logu v dočasném adresáři. Když `abort` nechá soubor beze změny nebo selže `composer install`, skončí s exit kódem 1.
+
+Kde uložený plán zrovna stojí, zjistíte kdykoliv příkazem `dresscode upgrade status`, aniž byste spouštěli opravy. U kroků Composeru posoudí z podmínek v `composer.json`, zda čekají nebo jsou hotové; u ručních kroků ověří v locku, zda pominuly konflikty. Zbývající opravy v kódu nepřepočítává a nechává to na `upgrade run`. Pod plánem shrne stav záloh: přerušené kroky, aktualizace, které `abort` dokáže vrátit, necommitnuté kroky i čas spuštění testů před prvním krokem. Končí vždy s kódem 0:
+
+/--pre .[terminal]
+DRESS|CODE 1.5.0
+Config     /var/www/shop/dresscode.neon
+Plan       nette/utils 4.0
+  1  works on the versions allowed today  what is left `upgrade run` fixes and `upgrade tasks` lists
+  2  raise nette/utils to ^4.0            done
+  3  needs the targets                    what is left `upgrade run` fixes and `upgrade tasks` lists
+  4  update to the newest versions        `upgrade run` tells
+Raised     step 2 changed composer.json, composer.lock, which `dresscode upgrade abort` puts back
+Next       `dresscode upgrade run` carries on from where the code stands, and ends at once where nothing is left
+\--
+
+Data pro návrat se ukládají přímo do vašeho Git repozitáře pod `.git/dresscode-upgrade/`, takže přežijí promazání cache. Projekty bez Gitu sahají do adresáře cache, což vyvolá varování. Dva běhy upgradu nemohou na témže projektu běžet současně: druhý proces se odmítne, dokud první neskončí.
+
+
+Knihovna rozšiřuje, nezvedá
+===========================
+
+Knihovny (projekty s `"type": "library"` bez vlastního `composer.lock`; knihovnou je i projekt bez uvedeného `type`, a lock, který git ignoruje, se za vlastní nepočítá) minimální verze nezvedají: kód knihovny musí zůstat kompatibilní se staršími verzemi, které podporuje. Plán knihovny proto tvoří pouze krok mostu a rozšířená podmínka zahrnující cíl (například rozšíření `^3.2` na `^3.2 || ^4.0`), zapsaná s `--no-update`. Úpravy vyžadující novější cílové API se v této fázi neprovádějí ani nehlásí, protože kód knihovny musí dál fungovat i se starší verzí (viz [Rozhodují dolní meze |upgrade#Rozhodují dolní meze]). U projektu, ze kterého `composer.json` dělá knihovnu, ale který má vlastní lock, se DressCode v interaktivním terminálu zeptá, jak jej plánovat; Enter zvolí knihovnu jen tam, kde `composer.json` výslovně uvádí typ `library`. Bez terminálu rozhodne stejně jako Enter; přepínače `--library` a `--no-library` věc vyřeší bez ptaní.
+
+Jak vyjmout testy knihovny, které staré API volají záměrně, popisuje část [Upgrade knihovny, kterou udržujete |upgrade#Upgrade knihovny, kterou udržujete].
+
+
+Kam dál
+=======
+
+- [Upgrade kódu |upgrade], co upgrade s kódem udělá, proč rozhodují dolní meze a jak upgradovat jediným příkazem `upgrade today`.
+- [Knihovny Nette |upgrading-nette], [Symfony |upgrading-symfony], [Laravel |upgrading-laravel] a [Dibi a Texy |upgrading-dibi-and-texy], co jejich balíčky pokrývají.
+- [Přechod na novější PHP |upgrading-php], když spolu s knihovnami zvedáte i minimální verzi PHP.
+- [Typy z PHPStanu |phpstan-types], které umožňují bezpečný přepis konstant, metod a volání.
+
+{{maintitle: Upgrade PHP kódu a knihoven krok za krokem}}
+{{description: Kolik práce dá přechod na novější Nette, Symfony, Laravel nebo PHP? DressCode to změří, sestaví plán a provede ho krok po kroku i s Composerem a testy.}}

@@ -1,0 +1,133 @@
+Přechod na Nette 4
+******************
+
+.[perex]
+Nette 4 není jedno ucelené vydání, ale skupina knihoven, které přešly na novou hlavní verzi: `nette/utils` 4, `nette/php-generator` 4, `nette/mail` 4 a `nette/robot-loader` 4. Konstanty v nich dostaly nová jména, z příznaků se staly pojmenované argumenty a několik metod zmizelo. S balíčkem `dresscode/upgrade-nette` DressCode přepíše všechno, co přepsat lze, a u zbytku přesně poradí, co napsat místo toho.
+
+
+Jak to vypadá
+=============
+
+Než v aplikaci na Nette 3 cokoliv změníte, odhad vám přesně spočítá, kolik práce přechod na `nette/utils` 4.0 dá. V tomto případě jde o dvanáct míst ve třech souborech a všechna přepíše DressCode sám:
+
+/--pre .[terminal]
+DRESS|CODE 1.5.0
+Config     /var/www/shop/dresscode.neon
+Upgrade    nette/utils 4.0 over 3 files, an estimate: nothing was changed
+
+Must change, 12 findings, all fixed by DressCode
+  nette/utils  10 findings in 3 files    fixed by DressCode, once ^4.0 is installed
+  nette/utils  2 findings in 1 file      fixed by DressCode, already on ^3.2
+...
+\--
+
+Tři z těchto míst po navýšení `nette/utils` na `^4.0`:
+
+```php .[before]
+$image->resize(300, 200, Image::FIT | Image::SHRINK_ONLY);
+file_put_contents($this->file, Json::encode($products, Json::PRETTY));
+return Strings::startsWith($code, 'sale-');
+```
+
+```php .[after]
+$image->resize(300, 200, Image::OrSmaller | Image::ShrinkOnly);
+file_put_contents($this->file, Json::encode($products, pretty: true));
+return \str_starts_with($code, 'sale-');
+```
+
+Volání metody DressCode přepíše jen tam, kde typy z PHPStanu říkají, že metoda patří dané třídě, a ve stylu, který kód projektu má.
+
+
+Krok za krokem
+==============
+
+Samotný DressCode vyžaduje `nette/utils` 4.1, takže jej do aplikace na Nette 3 nelze přidat jako přímou vývojovou závislost. Nainstalujte ho globálně, společně s PHPStanem a balíčkem pro Nette:
+
+```shell
+composer global require dresscode/dresscode dresscode/upgrade-nette phpstan/phpstan
+```
+
+1. Pokud projekt ještě nemá `dresscode.neon`, vytvořte jej příkazem `dresscode init`: plán totiž kód přepisuje ve stylu zavedené konfigurace a `upgrade run` se bez ní nespustí.
+2. Změřte si pracnost přechodu: `dresscode upgrade estimate nette/utils 4.0`. Řádek `Composer` vám prozradí, zda cílovou verzi neblokuje některý záznam v `composer.lock`.
+3. Uložte plán i s testovacím příkazem, ať jej může projít celý tým: `dresscode upgrade plan nette/utils 4.0 --save --test-command "vendor/bin/tester tests -o junit:{junit}"`.
+4. Spusťte přechod: `dresscode upgrade run`. Po každém kroku proběhnou testy, a pokud některý nově selže, daný krok se vrátí zpět. V kroku pro Composer se DressCode zeptá na svolení se zvednutím `nette/utils` na `^4.0`.
+5. Projděte zbývající ruční úkoly a příkaz `upgrade run` spouštějte opakovaně, dokud celý běh neskončí slovem `UPGRADED`.
+
+Ostatní knihovny upgradujete stejně, pouze s jiným cílem, například `dresscode upgrade estimate nette/php-generator 4.2`. Bez zadaného cíle DressCode sám navrhne všechny knihovny, pro které má data k novější verzi, než jakou projekt dnes dovoluje. Pokud jste `nette/utils` na `^4.0` posunuli sami, stačí obyčejné `dresscode upgrade today`. Kompletní postup včetně testů, commitů a ručních úkolů rozebírá stránka [Plán upgradu krok za krokem |upgrade-plan].
+
+
+Co se přepíše
+=============
+
+Následující tabulky ukazují ukázky z dat balíčku `dresscode/upgrade-nette`, prověřené reálným během DressCode. Úplný výčet najdete přímo v datech balíčku, kde má každá knihovna vlastní soubor, například [utils.neon |https://github.com/dg/dresscode-upgrade-nette/blob/master/upgrading/utils.neon].
+
+
+nette/utils 4
+-------------
+
+| staré API | nové API | od verze |
+|---|---|---|
+| `Strings::startsWith($s, 'x')` | `\str_starts_with($s, 'x')` | 4.0 |
+| `Strings::normalizeNewLines($s)` | `Strings::unixNewLines($s)` | 4.0 |
+| `Image::FIT \| Image::SHRINK_ONLY` | `Image::OrSmaller \| Image::ShrinkOnly` | 4.0 |
+| `Json::encode($v, Json::PRETTY)` | `Json::encode($v, pretty: true)` | 4.0 |
+| `Arrays::grep($a, $p, PREG_GREP_INVERT)` | `Arrays::grep($a, $p, invert: true)` | 4.0 |
+| `Arrays::map($a, callback: $fn)` | `Arrays::map($a, transformer: $fn)` | 4.0.4 |
+| `Html::fromHtml($s)` | `Html::html($s)` | 4.1.5 |
+
+Shodně se přepíšou i ostatní konstanty `Image` (`EXACT`, `FILL`, `STRETCH`, `EMPTY_GIF`), metody `Strings::contains()` a `endsWith()` i příznaky u `Json::decode()`, `Strings::match()`, `matchAll()` a `split()`.
+
+
+nette/php-generator 4
+---------------------
+
+| staré API | nové API | od verze |
+|---|---|---|
+| `ClassType::class('Order')` | `new ClassType('Order')` | 4.0.1 |
+| `ClassType::VISIBILITY_PUBLIC` | `Visibility::Public` | 4.0.10 |
+| `$method->body` | `$method->getBody()` | 4.0 |
+| `ClassType::withBodiesFrom($c)` | `ClassType::from($c, withBodies: true)` | 4.0 |
+
+Import `Nette\PhpGenerator\Visibility` DressCode doplní sám.
+
+
+nette/mail 4 a nette/robot-loader 4
+-----------------------------------
+
+| staré API | nové API | od verze |
+|---|---|---|
+| `Message::HIGH` | `Message::High` | `nette/mail` 4.0 |
+| `$mail->subject` | `$mail->getSubject()` | `nette/mail` 4.0 |
+| `$loader->setTempDirectory($dir)` | `$loader->setCacheDirectory($dir)` | `nette/robot-loader` 4.1.3 |
+
+
+Co se jen ohlásí
+================
+
+Kde náhrada není, nebo ji musí vybrat člověk, DressCode místo ohlásí a kód nechá být. Hláška řekne, co napsat místo toho:
+
+/--pre .[terminal]
+app/Samples.php:30:22: error: Static method `Nette\Utils\Finder::findFiles()` is deprecated: pass the masks as one array, since nette/utils 4.0. [upgrading.api.forbiddenMembers]
+app/Samples.php:32:9: error: Static property `Nette\Utils\Html::$xhtml` is removed: there is no replacement; the output is always HTML5; drop the setting, since nette/utils 4.0. [upgrading.api.forbiddenMembers]
+\--
+
+| staré API | co místo toho | od verze |
+|---|---|---|
+| `Finder::findFiles('*.php', '*.phpt')` | masky jako jedno pole, `findFiles(['*.php', '*.phpt'])` | `nette/utils` 4.0 |
+| `Html::$xhtml` | nic, výstup je vždy HTML5; nastavení smažte | `nette/utils` 4.0 |
+| `Image::rgb()` | `ImageColor::rgb()`, které vrací objekt a krytí bere jako číslo od 0 do 1 | `nette/utils` 4.0.3 |
+| `Nette\Iterators\Mapper` | `Iterables::map()`, které vrací generátor, a ten se dá projít jen jednou | `nette/utils` 4.0.5 |
+| `ClassType::addExtend()` | `setExtends()`, třída dědí nejvýš z jedné | `nette/php-generator` 4.0.1 |
+
+Takové místo potvrďte komentářem `// dresscode:ignore <rozhodnutí> -- <důvod>`, nebo jej upravte ručně; podrobnosti popisuje kapitola [Ruční úkoly po cestě |upgrade-plan#Ruční úkoly po cestě].
+
+
+Kam dál
+=======
+
+- [Plán upgradu krok za krokem |upgrade-plan], detailní průvodce odhadem, plánem i samotným provedením.
+- [Knihovny Nette |upgrading-nette], přehled toho, co balíček `dresscode/upgrade-nette` pokrývá u dalších knihoven a verzí.
+- [Jak funguje upgrade knihoven |upgrading-libraries], podrobný pohled na to, odkud DressCode čerpá informace o změnách.
+
+{{maintitle: Přechod na Nette 4: automatický přepis kódu}}
+{{description: Přechod na nette/utils 4 a další knihovny Nette 4: co DressCode přepíše sám, co ohlásí a jak upgrade změřit, naplánovat a provést krok za krokem.}}

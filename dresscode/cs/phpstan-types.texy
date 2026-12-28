@@ -61,6 +61,8 @@ Error: Decision `upgrading.declarations.deprecatedMember` needs the types of the
 See https://dresscode.run/types#enable
 \--
 
+Příkaz [`dresscode upgrade today` |upgrade#Když už jste verze zvedli] zapíná typovou analýzu automaticky i bez konfiguračního klíče. Pokud PHPStan vedle sebe nenajde, odmítne běžet a rovnou skončí chybou: <code>''The command needs the types of the code, but `phpstan/phpstan` is not installed beside DressCode.''</code>
+
 
 Bez PHPStanu
 ============
@@ -177,14 +179,14 @@ final class SignPresenter extends Presenter
 
 Každý z pěti nálezů potřeboval vědět něco, co ze samotného textu souboru nelze vyčíst. (Že z `#[\Override]` zbylo `#[Override]`, způsobil standard `nette`, který v souboru bez jmenného prostoru píše globální jména bez lomítka.)
 
-- **Zastaralé API** přepisuje rozhodnutí `upgrading.declarations.deprecatedMember` podle anotací `@deprecated` přímo v kódu knihovny. Přitom se řídí třídou, která konstantu či metodu skutečně deklaruje (nikoliv tím, jak je zapsána v kódu). Zápis `$form::FILLED` se tedy přepíše naprosto stejně jako `Form::FILLED` a hláška u `setAttribute()` správně jmenuje třídu `BaseControl`, přestože se metoda volá nad instancí textového pole. Zastaralé třídy přepisuje obdobně rozhodnutí `upgrading.declarations.deprecatedClass`. Typy potřebuje i většina přepisů podle [dat pro upgrade |replacement-maps#Soubory s daty].
+- **Zastaralé API** přepisuje rozhodnutí `upgrading.declarations.deprecatedMember` podle anotací `@deprecated` přímo v kódu knihovny. Přitom se řídí třídou, která konstantu či metodu skutečně deklaruje (nikoliv tím, jak je zapsána v kódu). Zápis `$form::FILLED` se tedy přepíše naprosto stejně jako `Form::FILLED` a hláška u `setAttribute()` správně jmenuje třídu `BaseControl`, přestože se metoda volá nad instancí textového pole. Zastaralé třídy přepisuje obdobně rozhodnutí `upgrading.declarations.deprecatedClass`. Typy potřebuje i většina přepisů podle dat balíčků pro upgrade, viz [Jak funguje upgrade knihoven |upgrading-libraries].
 - **Atribut `#[\Override]`** z PHP 8.3 doplní rozhodnutí `upgrading.classes.Override: required` ke každé metodě, která přepisuje metodu rodičovské třídy. PHP pak samo nahlásí fatální chybu, pokud by rodič metodu v budoucnu přejmenoval a vaše metoda by potichu přestala cokoliv přepisovat. Implementaci abstraktních metod či metod rozhraní rozhodnutí záměrně vynechává, protože ty hlídá PHP striktně i bez atributu.
 - **Názvy tříd v řetězcích** převede rozhodnutí `literals.classNameInString` na bezpečný zápis `::class` výhradně tehdy, pokud třída, rozhraní či enum daného jména v projektu skutečně existuje. IDE pak název spolehlivě najde při jakémkoliv budoucím refaktoringu. Ekvivalentní pravidlo `class_keyword` v PHP CS Fixeru tuto jistotu podle své vlastní dokumentace nabídnout nemůže, protože nad pouhými tokeny netuší, jaké třídy projekt obsahuje.
 - **Test na prázdný řetězec** `strlen($name) === 0` přepíše rozhodnutí `hygiene.strlenEmptyTest` na `$name === ''` pouze tam, kde je proměnná `$name` prokazatelně řetězcem. U jiného datového typu by se oba zápisy mohly chovat odlišně.
 
 Typy využívá i rozhodnutí `classes.overridingMethod.parentCallOnly`, které maže metody, jež pouze beze změny přeposílají parametry stejnojmenné metodě předka. Typová analýza prověří, zda volající kód vůbec může takovou metodu od rodičovské odlišit: rodič ji musí deklarovat se stejnou viditelností, shodnými parametry i návratovým typem. Oprava je přesto riziková (risky fix), protože předek, který čte `func_get_args()`, by po smazání metody dostal i argumenty navíc; provede se až po schválení v klíči `fixRisky`.
 
-Bez typů se neobejdou ani kontroly hlídající správnou dědičnost po upgradu knihoven: `classes.overridingMethod.signature` přizpůsobí metodu potomka nové signatuře předka, `mistakes.finalParent` nahlásí potomka třídy, která se nově stala `final`, a `mistakes.unimplementedAbstractMethod` odhalí abstraktní metodu, kterou potomek dosud neimplementuje.
+Bez typů se neobejdou ani kontroly hlídající správnou dědičnost po upgradu knihoven: `classes.overridingMethod.signature` přizpůsobí metodu potomka nové signatuře předka, `mistakes.finalParent` nahlásí potomka třídy, která se nově stala `final`, a `mistakes.unimplementedAbstractMethod` odhalí abstraktní metodu, kterou potomek dosud neimplementuje. Z balíčku `dresscode/upgrade-nette` na typech staví rozhodnutí `nette.linkArguments` a `nette.monitorCallbacks`.
 
 Celá řada dalších rozhodnutí funguje i bez typů, ale s nimi bezpečně opraví i to, co by jinak kvůli neznámému typu hodnoty bylo rizikové:
 
@@ -198,7 +200,7 @@ Celá řada dalších rozhodnutí funguje i bez typů, ale s nimi bezpečně opr
 | `expressions.coalesce` | vlastnost či pole, k nimž se nepřistupuje přes magické metody |
 | `upgrading.syntax.pipe` | že metoda nepřebírá parametr referencí; bez typů je přepis na pipe operátor rizikový |
 | `classes.staticMethod` | skutečného předka |
-| `upgrading.api.attributeForMember` | i třídu, která předka dědí nepřímo, třeba model odvozený z vašeho `BaseModel`; bez typů jen třídu, která ho jmenuje v `extends` či `implements` |
+| `upgrading.api.attributeForMember`, `laravel.castsMethod`, `laravel.scopeAttribute` | i třídu, která předka dědí nepřímo, třeba model odvozený z vašeho `BaseModel`; bez typů jen třídu, která ho jmenuje v `extends` či `implements` |
 | `upgrading.api.attributeForMember`, `upgrading.api.attributeForAnnotation` | atribut, jehož konstruktoru by chyběl povinný argument; první z nich i rozhraní zděděné po rodiči, druhý u masky jmenného prostoru i cílovou třídu, která neexistuje nebo není atributem |
 
 Rozhodnutí vyžadující typy nemusíte v konfiguraci zapínat jednotlivě: jsou přirozenou součástí [sad |configuration#Standardy a sady] `cleanup`, `deprecations` a `modernizations` a klíč `typeAnalysis` jim jednoduše dodá potřebná data. Standard `nette` řeší hygienu kódu automaticky, takže mu stačí přidat klíč a sady `deprecations` a `modernizations` (ty v něm standardně nejsou, protože modernizace na nové verze PHP a knihoven je krok, který pouštíte podle vlastní potřeby):
@@ -241,6 +243,7 @@ V CI cache s typy nic neušetří, protože čerstvý checkout dá každému sou
 Kam dál
 =======
 
+- [Upgrade kódu |upgrade], kde typová analýza řídí automatický přepis kódu při aktualizaci Nette a dalších knihoven.
 - [Přechod na novější PHP |upgrading-php], přehled všech syntaktických modernizací na novější verze jazyka.
 - [Konfigurace |configuration], jak se klíč `typeAnalysis` skládá s presety a přepisy pro části projektu.
 

@@ -1,0 +1,210 @@
+Jak funguje upgrade knihoven
+****************************
+
+.[perex]
+Když knihovna v nové verzi přejmenuje třídu, metodu, konstantu nebo parametr, musí kód držet krok. DressCode ho přepíše za vás a co přepsat nejde, ohlásí i s tím, co napsat místo toho. Změny pro jednotlivé verze přinášejí balíčky pro upgrade, jeden na každý ekosystém. Jakmile balíček zapnete, pohlídá staré API každá běžná kontrola i oprava. Jak samotný přechod spustit, rozebírá stránka [Upgrade kódu |upgrade].
+
+
+Jak to vypadá
+=============
+
+Tyto řádky presenteru vznikly pro Nette 3.0. Dnes projekt běží na aktuálních verzích a má nainstalovaný balíček `dresscode/upgrade-nette`:
+
+```php .[before]
+$this->invalidateControl('list');
+$form->addText('title')->addRule(Form::MAX_LENGTH, null, 100);
+$form->addUpload('photos', 'Fotky', true);
+$values = $form->getValues(true);
+$page = $this->getParameter('page', 1);
+$json = Json::encode($values, Json::PRETTY);
+```
+
+Po jediném spuštění `dresscode upgrade today`:
+
+```php .[after]
+$this->redrawControl('list');
+$form->addText('title')->addRule(Form::MaxLength, null, 100);
+$form->addMultiUpload('photos', 'Fotky');
+$values = $form->getValues('array');
+$page = $this->getParameter('page') ?? 1;
+$json = Json::encode($values, pretty: true);
+```
+
+Šest změn ze tří knihoven, a ani v jednom případě nejde o pouhé nahrazení textu: `addUpload()` s příznakem pro více souborů je jiná metoda, výchozí hodnota parametru se přesunula za `??` a příznak `Json::PRETTY` je teď pojmenovaný argument. DressCode navíc pozná, že `$form` je formulář a `$this` presenter, i u metody zděděné od předka, protože se opírá o [typy z PHPStanu |phpstan-types].
+
+
+Balíčky pro ekosystémy
+======================
+
+Pro každý ekosystém existuje samostatný **balíček pro upgrade**:
+
+| ekosystém | balíček | co nese |
+|---|---|---|
+| [Nette |upgrading-nette] | `dresscode/upgrade-nette` | všechny knihovny Nette, většinu od verze 3.0, přes 900 položek |
+| [Symfony |upgrading-symfony] | `dresscode/upgrade-symfony` | padesát komponent a mostů Symfony od verze 6.0, přes 650 položek |
+| [Laravel |upgrading-laravel] | `dresscode/upgrade-laravel` | framework Laravel od verze 6 a atributy Laravelu 13 |
+| [Dibi a Texy |upgrading-dibi-and-texy] | `dresscode/upgrade-deegee` | Dibi od 4.1, Texy od 3.0 |
+| [MCP PHP SDK |upgrading-mcp] | `dresscode/upgrade-mcp` | SDK od 0.2 včetně rozdělení jmenných prostorů v 0.10 |
+
+Samotný balíček vyžaduje stejně jako DressCode PHP 8.4 až 8.6. Chcete-li upgradovat aplikaci, která zatím běží na starší verzi, nainstalujte jej globálně po bok DressCode a PHPStanu, jak popisuje kapitola [Kde DressCode běží |upgrade#Kde DressCode běží]:
+
+```shell
+composer global require dresscode/upgrade-nette
+```
+
+Chybějící balíček vám [nabídne doinstalovat |upgrade#Chybějící data] i příkaz `dresscode upgrade today`. Projekt, který už na současných verzích je a chce jen hlídat, aby se staré API nevracelo, si balíček přidá jako vývojovou závislost: `composer require --dev dresscode/upgrade-nette`. Jak takový balíček napsat pro jiný ekosystém, popisuje stránka [Mapy náhrad |replacement-maps#Balíček pro upgrade ekosystému].
+
+
+Odkud DressCode ví, co se změnilo
+=================================
+
+Všechny změny, které jednotlivé verze knihoven přinesly, evidují soubory formátu NEON, rozdělené po jednotlivých balíčcích. Najdete je v balíčcích pro upgrade daného ekosystému (například `dresscode/upgrade-nette` pokrývá celé Nette), ale může si je přibalit i knihovna sama. Takhle vypadá ukázka ze souboru pro `nette/forms`:
+
+```neon
+package: nette/forms
+
+since 3.1.11:
+	replacedMembers:
+		Nette\Forms\Form::FILLED: Filled
+		Nette\Forms\Form::MAX_LENGTH: MaxLength
+
+since 3.1:
+	replacedClasses:
+		Nette\Forms\IControl: Nette\Forms\Control
+
+since 3.0:
+	replacedCalls:
+		'Nette\Forms\Container::addUpload($name, $label, true)': 'addMultiUpload($name, $label)'
+```
+
+Každá sekce `since` říká, co přinesla daná verze knihovny. Přepisuje se podle ní jen tehdy, když na ni dosáhne nejnižší mez povolená v `composer.json`, ne verze zrovna nainstalovaná: kód psaný pro novější verzi by se rozbil všude, kam podmínka pustí starší (viz [Rozhodují dolní meze |upgrade#Rozhodují dolní meze]). Nenastavujete nic: DressCode najde soubory sám, ať balíček leží ve vendoru projektu, nebo vedle DressCode, protože balíček jejich adresář oznamuje přímo ve svém `composer.json`.
+
+.[note]
+Knihovna, kterou projekt vyžaduje bez dolní meze nebo kterou dostal jen jako závislost jiné knihovny, může být v jakékoli verzi, a tak se u ní nic nepřepíše ani nehlásí. Knihovnu, kterou jiný balíček nahrazuje v klíči `replace` svou vlastní verzí (například `illuminate/support` v `laravel/framework`), posuzuje DressCode podle verze tohoto nadřazeného balíčku.
+
+Kde data nejsou, pomůže samotný kód knihovny. Dobře udržovaná knihovna nemaže staré API ze dne na den: nejdřív ho označí anotací, například `@deprecated use Form::Filled`. S typy z PHPStanu DressCode anotaci přečte a kód přepíše podle rozhodnutí `upgrading.declarations.deprecatedMember` a `deprecatedClass`. Anotace ale pomůže jen do chvíle, než knihovna staré API opravdu smaže; data v balíčku pro upgrade smazání přežijí, a kde existují, mají přednost. Anotace navíc mluví jen za nainstalovanou verzi, DressCode ji proto použije, jen když je nainstalovaná nejnižší verze, kterou podmínka dovolí (`composer update --prefer-lowest`).
+
+Data popisují, jak se třída používá zvenčí, ne její vnitřní implementaci. Kód samotné třídy proto nepřepisují ani nehlásí. Potomek třídy je ale uživatel jako každý jiný, a tak se přepíše.
+
+
+Zapnutí v konfiguraci
+=====================
+
+Příkaz `dresscode upgrade today` si všechno zapne sám. Aby staré API hlídala i každá kontrola `check` a oprava `fix`, třeba v průběžné integraci, nastavte to v konfiguraci, jak ukazuje [Aby se staré API nevracelo |upgrade#Aby se staré API nevracelo]. Data balíčků se uplatní, až když projekt řekne `upgrading.packages: yes`, a to dělají [sady |configuration#Standardy a sady] `deprecations` i `modernizations`; projekt, který data balíčků nechce, napíše `upgrading.packages: no`. Většina přepisů navíc potřebuje [typy z PHPStanu |phpstan-types] (`typeAnalysis: phpstan`), protože bez nich DressCode u volání nepozná, čí metodu volá.
+
+Data přicházejí do map v sekci [`upgrading` |decisions/upgrading] a sada `deprecations` k nim zapne i rozhodnutí, která pracují bez dat, přímo s kódem nainstalované verze:
+
+| rozhodnutí | co dělá | typy |
+|---|---|---|
+| `upgrading.api.replacedClasses` | přepíše třídu, rozhraní nebo výčet na jiné | ne |
+| `upgrading.api.replacedFunctions` | přepíše volání funkce na jinou funkci | ne |
+| `upgrading.api.replacedMembers` | přepíše konstantu, metodu nebo vlastnost, která se jmenuje jinak a používá se stejně | ano |
+| `upgrading.api.replacedCalls` | přepíše volání, které se píše jinak: jiný tvar argumentů, přejmenovaný parametr, getter místo vlastnosti | ano |
+| `upgrading.api.attributeForAnnotation` | nahradí anotaci atributem | ne |
+| `upgrading.api.attributeForMember` | nahradí atributem třídy vlastnost, metodu nebo rozhraní, podle kterých knihovna třídu dřív našla | ne |
+| `upgrading.api.forbiddenClasses`, `forbiddenFunctions`, `forbiddenConstants`, `forbiddenMembers` | ohlásí, co náhradu nemá nebo ji musí napsat člověk, i s tím, co dělat | jen `forbiddenMembers` |
+| `upgrading.declarations.deprecatedClass`, `deprecatedMember` | přepíše, co knihovna označila `@deprecated` a data neznají | ano |
+| `classes.overridingMethod.signature` | přizpůsobí metodu potomka signatuře, kterou jí nová verze předka předepíše | ano |
+| `mistakes.finalParent`, `mistakes.unimplementedAbstractMethod` | ohlásí potomka třídy, která se stala `final`, a abstraktní metodu, kterou nová verze přidala a potomek nemá | ano |
+
+Rozhodnutí, která typy potřebují, se bez nich tiše vynechají, takže sadu můžete zapnout i bez PHPStanu; opraví se pak jen třídy, funkce a anotace. Se sadou `modernizations` přijde i nový zápis, který data nabízejí, jako atributy Laravelu 13.
+
+Balíčky pro Nette, Symfony a Laravel obsahují vedle dat také pluginy pro komplexnější úpravy, které do běžné mapy zapsat nelze, jako je převod příznaku `Json::PRETTY` na pojmenovaný argument. Plugin představuje kód spouštěný při každé kontrole, proto se pro příkazy `check` a `fix` zavede pouze tehdy, když jej projekt výslovně uvede v klíči `use` jménem balíčku, krátce třeba `upgrade-nette`. Bez tohoto zápisu vás běh jednou upozorní, že specifické úpravy balíčku přeskočil. Samotná data pro upgrade se přitom uplatní i bez uvedení v `use`. Rozhodnutí z pluginu najdete v sekci pojmenované podle něj (například `nette.linkArguments`) a soubory balíčku je aktivují od té verze knihovny, kde je daný přepis platný. Co všechno umí, popisují stránky [Nette |upgrading-nette], [Symfony |upgrading-symfony] a [Laravel |upgrading-laravel].
+
+
+Vlastní přejmenování v projektu
+===============================
+
+Totéž, co balíčky pro upgrade, můžete udělat s vlastním kódem. Přejmenovali jste třídu, kterou používá půl projektu, nebo jste globální funkci přesunuli do jmenného prostoru? Napište do konfigurace mapu náhrad a DressCode přepíše každý výskyt:
+
+```neon
+upgrading:
+	api:
+		replacedClasses:
+			App\Model\Customer: App\Model\Client
+		replacedFunctions:
+			formatPrice: App\Utils\formatPrice
+```
+
+```php .[before]
+use App\Model\Customer;  // Class `App\Model\Customer` is replaced by `App\Model\Client`.
+
+
+final class OrderMailer
+{
+	public function describe(Customer $customer, float $total): string  // Class `App\Model\Customer` is replaced by `App\Model\Client`.
+	{
+		return $customer->getName() . ': ' . \formatPrice($total);  // Function `formatPrice()` is replaced by `App\Utils\formatPrice()`.
+	}
+}
+```
+
+```php .[after]
+use App\Model\Client;
+
+
+final class OrderMailer
+{
+	public function describe(Client $customer, float $total): string
+	{
+		return $customer->getName() . ': ' . \App\Utils\formatPrice($total);
+	}
+}
+```
+
+Třída se přepíše všude, kde stojí: v importu, v typu, za `new`, u statického přístupu i v atributu, i v souboru bez jmenného prostoru, jako jsou testy. Přejmenovanou metodu, konstantu nebo vlastnost zapíšete stejně do mapy `replacedMembers` a volání, které se píše jinak, do `replacedCalls`; obě potřebují typy z PHPStanu. Mapa zapsaná v projektu platí vždy, bez ohledu na sady. Data balíčků tvoří vrstvu pod ní a kteroukoliv položku z nich projekt odvolá hodnotou `keep`. Jak se mapy zapisují, popisuje stránka [Mapy náhrad |replacement-maps].
+
+
+Po jedné verzi, nebo najednou
+=============================
+
+Kód převádějte po jedné hlavní verzi, jak popisuje [Upgrade kódu |upgrade#Po jedné hlavní verzi, ručně]. V každém kroku se tak data potkají s kódem právě té verze knihovny, kterou popisují. Data opraví, co verze, kterou projekt nově vyžaduje, přejmenovala nebo smazala. Nové třídy a atributy, které data do kódu píšou, už ve vendoru jsou, takže DressCode s typy z PHPStanu ověří, že existují. A anotace `@deprecated` v nainstalovaném kódu prozradí, co zmizí v další verzi: rozhodnutí `upgrading.declarations.deprecatedMember` a `deprecatedClass` kód rovnou převedou na nový zápis, nebo aspoň ukážou, kam bude potřeba sáhnout.
+
+Aplikaci psanou pro hodně staré verze můžete převést i najednou: zvednete omezení rovnou na současné verze, nainstalujete je a `dresscode upgrade today` pustíte jen jednou. Data smazání přežijí, takže se opraví i volání metod, které současná verze už nemá. Přijdete ale o anotace přeskočených verzí, a kde data nejsou, zůstane místo opravy chyba, kterou najde až PHPStan.
+
+Kód můžete upravit dokonce ještě předtím, než samotné knihovny v projektu aktualizujete. Klíč `targets`, který běžně určuje cílové PHP, umí předepsat i cílovou verzi libovolného balíčku a má přednost před obsahem `composer.json`:
+
+```neon
+targets:
+	nette/application: '3.2'
+	nette/forms: '3.2'
+```
+
+Kód se pak opraví na API verze 3.2, zatímco ve vendoru je pořád ta starší. Třídu nebo atribut, které starší verze ještě nemá, ale DressCode jen ohlásí, protože kód nepřepíše na třídu, kterou projekt nezná. Tyto nálezy opraví až další `dresscode upgrade today`, když omezení zvednete a novou verzi nainstalujete. Verzi pište v uvozovkách, jinak by ji NEON přečetl jako číslo a z `3.10` by bylo `3.1`; DressCode proto verzi bez uvozovek odmítne.
+
+Ze které verze data u každého balíčku vycházejí a kam by vedla po zvednutí dolní meze, ukáže řádek `Packages` výpisu [`dresscode config` |configuration#Co nakonec platí: dresscode config].
+
+
+Na co si dát pozor
+------------------
+
+DressCode počítá s tím, že starý člen už ve vendoru být nemusí: volání pozná podle typu toho, na čem se volá, a deklaraci starého členu nepotřebuje. Na jednu věc ale po aktualizaci nedosáhne.
+
+**Potomek smazané třídy.** Když knihovna smaže třídu, ze které dědí třída vašeho projektu, PHPStan nezná předky potomka. Volání `$gone->old()` na proměnné typu smazané třídy se opraví, ale `$this->old()` uvnitř potomka ne, protože DressCode nepozná, že jde o člena smazaného předka. Projekt s takovou třídou proto převeďte s klíčem `targets` ještě před `composer update`, dokud je stará verze nainstalovaná, a zbytek dořeší `dresscode upgrade today` po aktualizaci.
+
+
+Co se opraví a co jen ohlásí
+============================
+
+Oprava podle dat není rizikovou opravou (risky fix), protože mění přesně to, co autor dat zapsal. Výjimku tvoří přepis, po kterém se výraz vyhodnotí jinak než předtím, třeba argument nově vyhodnocovaný až za `??`, a volání nekvalifikované globální funkce uvnitř jmenného prostoru, který mohl deklarovat stejnojmennou funkci. Taková oprava čeká na vaše svolení jako každá [riziková oprava |configuration#risky-fixes] a do té doby se hlásí s důvodem; výraz, který by se po přepisu vyhodnotil dvakrát, se neopraví vůbec. Všechny případy vyjmenovává popis mapy [`replacedCalls` |replacement-maps#replacedCalls].
+
+Co data zakazují (`upgrading.api.forbiddenClasses`, `forbiddenMembers`, `forbiddenFunctions`, `forbiddenConstants`), se jen ohlásí, protože náhrada buď není, nebo je jiné povahy a napsat ji musí člověk. Hláška radí, co udělat, a končí verzí knihovny, od které to platí:
+
+```
+Method `Nette\Http\Request::getReferer()` is deprecated: use `getOrigin()`, which reads the Origin header and gives only the scheme, the host and the port instead of the whole URL of the referring page, since nette/http 3.1.7.
+```
+
+A kde data opravu nabízejí, ale na daném místě kódu ji provést nejde, třeba proto, že by oprava zahodila výraz, na kterém se metoda volala, nebo protože komentář stojí mezi argumenty, nález se ohlásí s důvodem a kód zůstane, jak byl.
+
+
+Kam dál
+=======
+
+- [Upgrade kódu |upgrade], jak upgrade spustit: jedním příkazem `upgrade today`, nebo [plánem krok za krokem |upgrade-plan].
+- [Knihovny Nette |upgrading-nette], [Symfony |upgrading-symfony], [Laravel |upgrading-laravel], [Dibi a Texy |upgrading-dibi-and-texy] a [MCP PHP SDK |upgrading-mcp], co jejich balíčky pokrývají.
+- [Mapy náhrad |replacement-maps], jak data pro upgrade zapisovat pro potřeby projektu i pro autory knihoven.
+- [Typy z PHPStanu |phpstan-types], bez kterých se nepřepíšou konstanty, metody a volání.
+- [Přechod na novější PHP |upgrading-php], jak postupovat, když spolu s knihovnami zvedáte i minimální verzi PHP.
+
+{{maintitle: Balíčky pro upgrade: jak DressCode upgraduje PHP knihovny}}
+{{description: Když knihovna přejmenuje třídu, metodu nebo konstantu, DressCode přepíše váš PHP kód podle dat z balíčků pro upgrade Nette, Symfony nebo Laravelu.}}

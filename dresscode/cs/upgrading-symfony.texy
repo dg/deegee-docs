@@ -1,0 +1,170 @@
+Upgrade Symfony
+***************
+
+.[perex]
+Od Symfony 6.0 se v padesáti komponentách a mostech změnilo přes 650 věcí: z `MASTER_REQUEST` je `MAIN_REQUEST`, anotace SensioFrameworkExtraBundle nahradily atributy frameworku a jméno příkazu se přestěhovalo do `#[AsCommand]`. Balíček `dresscode/upgrade-symfony` je popisuje všechny. Zhruba 440 z nich DressCode rovnou opraví a zbytek ohlásí i s tím, co napsat místo nich.
+
+Přechody ze Symfony 6 na [Symfony 7 |upgrade-to-symfony-7] a ze Symfony 7.4 na [Symfony 8 |upgrade-to-symfony-8] mají samostatné stránky s ukázkou a postupem krok za krokem.
+
+
+Instalace
+=========
+
+Aplikaci, která ještě běží na PHP starším než 8.4, upgradujte s DressCode nainstalovaným globálně, protože samotný DressCode vyžaduje PHP 8.4 (viz [Kde DressCode běží |upgrade#Kde DressCode běží]):
+
+```shell
+composer global require dresscode/dresscode dresscode/upgrade-symfony phpstan/phpstan
+dresscode upgrade today
+```
+
+Konfiguraci k tomu nepotřebujete: `upgrade today` si data i přepisy balíčku najde sám a styl vašeho kódu nechá netknutý. Data každé komponenty se uplatní jen tehdy, když ji projekt používá, a jen pro verze, na které projekt [dosáhne |upgrade#Rozhodují dolní meze]. Jak postupovat po jednotlivých hlavních verzích a co udělat se zbytkem, popisuje [Upgrade kódu |upgrade]. Projekt, který už běží na PHP 8.4 až 8.6, si může balíček přidat i jako vývojovou závislost (`composer require --dev dresscode/upgrade-symfony phpstan/phpstan`) a spouštět `vendor/bin/dresscode upgrade today`.
+
+.[note]
+Projekt, který vyžaduje celé `symfony/symfony`, má všechny nahrazované komponenty ve verzi tohoto balíčku.
+
+
+Co se opraví
+============
+
+Takhle vypadá příkaz a controller psané pro Symfony 5.4 v projektu, který už přešel na aktuální verze:
+
+```php .[before]
+class ReportCommand extends Command
+{
+	protected static $defaultName = 'app:report';  // Property `Symfony\Component\Console\Command\Command::$defaultName` is replaced by the attribute `#[Symfony\Component\Console\Attribute\AsCommand]`.
+	protected static $defaultDescription = 'Sends the daily report';  // Property `Symfony\Component\Console\Command\Command::$defaultDescription` is replaced by the attribute `#[Symfony\Component\Console\Attribute\AsCommand]`.
+
+
+	protected function execute(InputInterface $input, OutputInterface $output): int
+	{
+		$request = $this->requestStack->getMasterRequest();  // Method `Symfony\Component\HttpFoundation\RequestStack::getMasterRequest()` is replaced by `RequestStack::getMainRequest()`.
+		$output->writeln($request->get('day'));  // Method `Symfony\Component\HttpFoundation\Request::get()` is removed: read the bag the value comes from, the `attributes`, `query` or `request` property, such as `query->get()`, since symfony/http-foundation 7.4.
+		return Command::SUCCESS;
+	}
+}
+
+
+class ReportController extends AbstractController
+{
+	/** @Security("is_granted('ROLE_ADMIN')") */  // Annotation `@Security` is replaced by the attribute `#[Symfony\Component\Security\Http\Attribute\IsGranted]`.
+	public function show(): Response
+	{
+		return new Response($this->getUser()->getUsername());  // Method `Symfony\Component\Security\Core\User\UserInterface::getUsername()` is replaced by `getUserIdentifier()`.
+	}
+}
+```
+
+Po spuštění `dresscode upgrade today`:
+
+```php .[after]
+#[AsCommand(name: 'app:report', description: 'Sends the daily report')]
+class ReportCommand extends Command
+{
+	protected function execute(InputInterface $input, OutputInterface $output): int
+	{
+		$request = $this->requestStack->getMainRequest();
+		$output->writeln($request->get('day'));
+		return Command::SUCCESS;
+	}
+}
+
+
+class ReportController extends AbstractController
+{
+	#[IsGranted('ROLE_ADMIN')]
+	public function show(): Response
+	{
+		return new Response($this->getUser()->getUserIdentifier());
+	}
+}
+```
+
+Obě statické vlastnosti splynuly do jediného atributu a z výrazu anotace `@Security` se stala role atributu `#[IsGranted]`, v obou případech i s potřebnými importy. Volání `$request->get()` zůstalo netknuté: metoda `Request::get()` totiž hledá hodnotu v atributech, v query i v těle požadavku, a odkud ji má kód číst, musíte rozhodnout sami.
+
+Co všechno balíček opraví:
+
+- **přejmenované třídy a rozhraní**: `Symfony\Component\Security\Core\Security` na `Symfony\Bundle\SecurityBundle\Security`, `TaggedIterator` na `AutowireIterator`, most Sendinblue na Brevo a další; přepíše se import, typ, `new`, `instanceof` i atribut,
+- **přejmenované členy**: `getMasterRequest()` na `getMainRequest()`, `HttpKernelInterface::MASTER_REQUEST` na `MAIN_REQUEST`, `getUsername()` na `getUserIdentifier()`, `Application::add()` na `addCommand()`,
+- **volání jiného tvaru**: parametr s novým názvem (`new UriSigner($secret, parameter: ...)` na `hashParameter:`), klíč v poli voleb přejmenovaný přímo na místě (`mirror()` s `copy_on_windows` na `follow_symlinks`) nebo konfigurační funkce kontejneru `ref()` na `service()`,
+- **anotace SensioFrameworkExtraBundle** na atributy frameworku: `@Route`, `@Cache`, `@IsGranted` a `@Template`, anotace `@Security` s voláním `is_granted()` na `#[IsGranted]`, routovací a serializační anotace ze jmenného prostoru `Annotation` na atributy z `Attribute`, constrainty validátoru a `@UniqueEntity` na stejnojmenné atributy (kromě `@ExpressionLanguageSyntax`, která přechází na `#[ExpressionSyntax]`) a anotace `@required` na `#[Required]`,
+- **členy třídy na atribut**: vlastnosti `$defaultName` a `$defaultDescription` příkazu i přepsanou metodu `getDefaultName()` na `#[AsCommand]` a rozhraní `MessageHandlerInterface` na `#[AsMessageHandler]`,
+- **resolver argumentů controlleru** z rozhraní `ArgumentValueResolverInterface` na `ValueResolverInterface`: jeho metoda `supports()` se stane podmínkou v úvodu `resolve()`,
+- **signatury** metod v potomcích frameworkových tříd: návratové typy a parametry doplněné komponentou (například `execute(): int` u příkazu), a to i bez dat, přímo podle deklarací nainstalované verze. Doplňování návratového typu je [riziková oprava (risky fix) |configuration#risky-fixes], protože tělo metody může vracet jinou hodnotu.
+
+
+Co zůstane na vás
+=================
+
+Kde náhrada neexistuje, nebo se používá jinak, DressCode dané místo nahlásí a přesně poradí, co napsat. Týká se to například služeb, které controller dříve vytahoval z kontejneru, nebo rozhraní, místo nichž patří atributy přímo na jednotlivé metody:
+
+```
+Method `Symfony\Bundle\FrameworkBundle\Controller\AbstractController::getDoctrine()` is removed: use a constructor or action argument typed with `Doctrine\Persistence\ManagerRegistry`, since symfony/framework-bundle 6.0.
+Class `Symfony\Component\Messenger\Handler\MessageSubscriberInterface` is removed: write the attribute `AsMessageHandler` on each method that handles a message, with what `getHandledMessages()` yields for it as its arguments, since symfony/messenger 6.2.
+```
+
+Co komponenta jen tiše označila jako zastaralé, v datech není. S typy to DressCode přesto ohlásí, a kde anotace jmenuje náhradu, i přepíše. Změny chování, konfigurace v YAMLu ani šablon Twig data nezachytí vůbec; ty najdete v průvodcích `UPGRADE-*.md` v repozitáři Symfony.
+
+
+Aby se staré API nevracelo
+==========================
+
+Zastaralé API může hlídat i každá běžná kontrola, třeba v průběžné integraci. Konfigurace k tomu potřebuje tři věci: typy, sadu `deprecations` a název balíčku, který aktivuje jeho přepisy v sekci `symfony` (viz [Upgrade kódu |upgrade#Aby se staré API nevracelo]):
+
+```neon
+typeAnalysis: phpstan
+
+use:
+	- symfony         # váš standard
+	- deprecations
+	- upgrade-symfony
+```
+
+.[note]
+Rozhodnutí `symfony.isGrantedAttribute` (od `symfony/security-http` 6.2) a `symfony.valueResolver` (od `symfony/http-kernel` 6.2) převádějí anotaci `@Security`, i ve formě atributu `#[Security]` z téhož balíčku, a resolver argumentů. Data pro upgrade je zapnou sama, takže je do konfigurace psát nemusíte a spustí je i `upgrade today`. Pokud některé z nich nechcete, vypněte ho v sekci `symfony` hodnotou `keep`.
+
+
+Co balíček pokrývá
+==================
+
+| komponenta | verze |
+|---|---|
+| `symfony/asset`, `symfony/asset-mapper` | 6.0 až 7.1 |
+| `symfony/browser-kit`, `symfony/dom-crawler` | 6.0 až 7.4 |
+| `symfony/cache` | 6.0 až 7.1 |
+| `symfony/config` | 6.0 až 7.4 |
+| `symfony/console` | 6.0 až 7.4 |
+| `symfony/dependency-injection` | 6.0 až 8.1 |
+| `symfony/doctrine-bridge` | 6.0 až 8.2 |
+| `symfony/event-dispatcher` | 6.0 |
+| `symfony/expression-language` | 7.1 |
+| `symfony/filesystem`, `symfony/finder` | 6.0 až 8.2 |
+| `symfony/form` | 6.0 až 8.1 |
+| `symfony/framework-bundle` | 6.0 až 7.4 |
+| `symfony/html-sanitizer` | 7.4 |
+| `symfony/http-client` | 6.0 až 8.1 |
+| `symfony/http-foundation` | 6.0 až 8.1 |
+| `symfony/http-kernel` | 6.0 až 8.2 |
+| `symfony/intl` | 6.0 |
+| `symfony/json-streamer`, `symfony/type-info` | 7.2 až 8.1 |
+| `symfony/lock` | 6.0 až 6.3 |
+| `symfony/mailer`, `symfony/mime`, `symfony/notifier` | 6.0 až 7.4 |
+| `symfony/messenger` | 6.0 až 6.4 |
+| `symfony/monolog-bridge` | 6.0 až 7.4 |
+| `symfony/options-resolver` | 6.0 |
+| `symfony/property-access`, `symfony/property-info` | 6.0 až 7.3 |
+| `symfony/routing` | 6.0 až 7.4 |
+| `symfony/security-bundle`, `symfony/security-core`, `symfony/security-csrf` | 6.0 až 7.4 |
+| `symfony/security-http` | 6.0 až 8.1 |
+| `symfony/serializer` | 6.0 až 7.4 |
+| `symfony/string` | 7.4 |
+| `symfony/translation` | 6.2 až 7.4 |
+| `symfony/twig-bridge` | 6.2 až 7.2 |
+| `symfony/validator` | 6.0 až 8.2 |
+| `symfony/var-dumper`, `symfony/var-exporter` | 6.2 až 7.3 |
+| `symfony/workflow` | 6.0 až 7.3 |
+| mosty `brevo-mailer`, `brevo-notifier`, `mail-pace-mailer`, `sevenio-notifier`, `google-chat-notifier`, `slack-notifier` | 6.0 až 7.3 |
+
+Verze ukazují vydání, ve kterých komponenta změnila něco, co data zachycují. Data vyřazeného mostu jsou přiřazená k mostu, který ho nahradil: přejmenování Sendinblue na Brevo se proto uplatní v projektu, který už obsahuje `symfony/brevo-mailer`. Aplikaci na Symfony 5.4 upgradujete stejně, jen začnete verzí 6.0; jak postupovat krok za krokem po jednotlivých verzích, popisuje kapitola [Po jedné hlavní verzi, ručně |upgrade#Po jedné hlavní verzi, ručně].
+
+{{maintitle: Automatický upgrade kódu pro Symfony}}
+{{description: Automatický upgrade Symfony: dresscode/upgrade-symfony nese přes 650 změn komponent od verze 6.0, i anotace převedené na atributy, které DressCode přepíše nebo ohlásí.}}

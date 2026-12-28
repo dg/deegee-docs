@@ -1,0 +1,210 @@
+How Upgrading Libraries Works
+*****************************
+
+.[perex]
+A new version of a library renames a class, a method, a constant or a parameter, and your code has to change with it. DressCode rewrites it for you and reports what it cannot rewrite, together with what to write instead. The changes, version by version, come in an upgrade package, one for each ecosystem. Once you turn it on, every check and every fix catches the old API. [Upgrading Code |upgrade] describes how to run an upgrade.
+
+
+What It Looks Like
+==================
+
+These lines of a presenter are written for Nette 3.0. The project now uses the current versions and has the package `dresscode/upgrade-nette` installed:
+
+```php .[before]
+$this->invalidateControl('list');
+$form->addText('title')->addRule(Form::MAX_LENGTH, null, 100);
+$form->addUpload('photos', 'Fotky', true);
+$values = $form->getValues(true);
+$page = $this->getParameter('page', 1);
+$json = Json::encode($values, Json::PRETTY);
+```
+
+After one `dresscode upgrade today`:
+
+```php .[after]
+$this->redrawControl('list');
+$form->addText('title')->addRule(Form::MaxLength, null, 100);
+$form->addMultiUpload('photos', 'Fotky');
+$values = $form->getValues('array');
+$page = $this->getParameter('page') ?? 1;
+$json = Json::encode($values, pretty: true);
+```
+
+Six changes from three libraries, and none of them is a plain find and replace: `addUpload()` with the flag for multiple files becomes a different method, the default value of the parameter moved after `??`, and the flag `Json::PRETTY` is now a named argument. DressCode also recognizes that `$form` is a form and `$this` a presenter, even for a method inherited from a parent class, because it relies on [types from PHPStan |phpstan-types].
+
+
+Packages for Ecosystems
+=======================
+
+Each ecosystem has its own **upgrade package**:
+
+| ecosystem | package | what it carries |
+|---|---|---|
+| [Nette |upgrading-nette] | `dresscode/upgrade-nette` | all Nette libraries, most of them from version 3.0, over 900 items |
+| [Symfony |upgrading-symfony] | `dresscode/upgrade-symfony` | fifty Symfony components and bridges from version 6.0, over 650 items |
+| [Laravel |upgrading-laravel] | `dresscode/upgrade-laravel` | the Laravel framework from version 6, and the attributes of Laravel 13 |
+| [Dibi and Texy |upgrading-dibi-and-texy] | `dresscode/upgrade-deegee` | Dibi from 4.1, Texy from 3.0 |
+| [MCP PHP SDK |upgrading-mcp] | `dresscode/upgrade-mcp` | the SDK from 0.2, the namespace split of 0.10 included |
+
+Like DressCode itself, the package needs PHP 8.4 to 8.6. To upgrade an application that still runs on older versions, install it globally next to DressCode and PHPStan, as described in [Where DressCode Runs |upgrade#Where DressCode Runs]:
+
+```shell
+composer global require dresscode/upgrade-nette
+```
+
+The command `dresscode upgrade today` also [offers to install |upgrade#Missing Data] a package that is missing. A project that already uses the current versions and only wants to keep the old API from coming back adds the package as a development dependency: `composer require --dev dresscode/upgrade-nette`. The page [Replacement Maps |replacement-maps#A Package for Upgrading an Ecosystem] describes how to write such a package for another ecosystem.
+
+
+How DressCode Knows What Has Changed
+====================================
+
+What each version of a library renamed, moved or removed is recorded in NEON files, one per library. The upgrade package of the ecosystem carries them, for example `dresscode/upgrade-nette` for all Nette libraries, and a library can also carry its own. Here is a piece of the file for `nette/forms`:
+
+```neon
+package: nette/forms
+
+since 3.1.11:
+	replacedMembers:
+		Nette\Forms\Form::FILLED: Filled
+		Nette\Forms\Form::MAX_LENGTH: MaxLength
+
+since 3.1:
+	replacedClasses:
+		Nette\Forms\IControl: Nette\Forms\Control
+
+since 3.0:
+	replacedCalls:
+		'Nette\Forms\Container::addUpload($name, $label, true)': 'addMultiUpload($name, $label)'
+```
+
+Each `since` section says what that version of the library brought. A section rewrites code only when the lowest version allowed by the project's constraint in `composer.json` reaches it, not the version installed right now, because code written for a newer version would break wherever the constraint allows an older one; see [Lower Bounds Decide |upgrade#Lower Bounds Decide]. There is nothing to set up: DressCode finds the files on its own, whether the package is in the project's vendor or next to DressCode, because the package announces their directory in its `composer.json`.
+
+.[note]
+A library the project requires without a lower bound, or only gets as a dependency of another package, may be installed in any version, so nothing is rewritten or reported for it. A library that another package replaces with its own version in the key `replace`, for example `illuminate/support` in `laravel/framework`, is judged by the version of that package.
+
+Where there is no data, the code of the library itself helps. A well-maintained library does not delete an old API overnight; it first marks it with an annotation, for example `@deprecated use Form::Filled`. With types from PHPStan, DressCode reads this and rewrites the code through the decisions `upgrading.declarations.deprecatedMember` and `deprecatedClass`. But an annotation helps only until the library really deletes the old API; the data in an upgrade package stays even after the deletion, and when present, it takes precedence. An annotation also speaks only for the installed version, so DressCode uses it only when the lowest version the constraint allows is installed (`composer update --prefer-lowest`).
+
+The data describes how a class is used, not how it is implemented, so it neither rewrites nor reports the code of the class itself. A child class, though, is a user like any other and gets upgraded.
+
+
+Enabling It in the Configuration
+================================
+
+The command `dresscode upgrade today` turns everything on by itself. If you want every `check` and `fix` to catch the old API too, for example in continuous integration, say so in the configuration, as shown in [Keeping the Old API from Coming Back |upgrade#Keeping the Old API from Coming Back]. Package data applies only when the project says `upgrading.packages: yes`, and the [sets |configuration#Standards and Sets] `deprecations` and `modernizations` both do that; a project that does not want package data writes `upgrading.packages: no`. Most rewrites also need [types from PHPStan |phpstan-types] (`typeAnalysis: phpstan`), because without them DressCode cannot tell which class the called method belongs to.
+
+The data goes into the maps of the section [`upgrading` |decisions/upgrading], and the set `deprecations` also turns on the decisions that work without data, with the code of the installed version:
+
+| decision | what it does | types |
+|---|---|---|
+| `upgrading.api.replacedClasses` | rewrites a class, interface or enum to another one | no |
+| `upgrading.api.replacedFunctions` | rewrites a function call to another function | no |
+| `upgrading.api.replacedMembers` | rewrites a constant, method or property that has a different name and is used the same way | yes |
+| `upgrading.api.replacedCalls` | rewrites a call that is written differently: a different shape of arguments, a renamed parameter, a getter instead of a property | yes |
+| `upgrading.api.attributeForAnnotation` | replaces an annotation with an attribute | no |
+| `upgrading.api.attributeForMember` | replaces the property, method or interface by which the library used to find the class with an attribute on the class | no |
+| `upgrading.api.forbiddenClasses`, `forbiddenFunctions`, `forbiddenConstants`, `forbiddenMembers` | reports what has no replacement or needs a human to write it, together with what to do | only `forbiddenMembers` |
+| `upgrading.declarations.deprecatedClass`, `deprecatedMember` | rewrites what the library marked `@deprecated` and the data does not cover | yes |
+| `classes.overridingMethod.signature` | adapts a method of a child class to the signature the new version of the parent prescribes for it | yes |
+| `mistakes.finalParent`, `mistakes.unimplementedAbstractMethod` | reports a child of a class that became `final`, and an abstract method the new version added and the child does not have | yes |
+
+Without types, the decisions that need them are quietly skipped, so you can turn the set on even without PHPStan; then only classes, functions and annotations are fixed. The set `modernizations` also brings the new forms the data offers, such as the attributes of Laravel 13.
+
+The packages for Nette, Symfony and Laravel carry a plugin beside the data, with rewrites that a map cannot describe, such as the conversion of the flag `Json::PRETTY` to a named argument. A plugin is code that runs on every check, so for `check` and `fix` it is loaded only when the project names the package in `use`, in its short form `upgrade-nette`; without that, the run notes once that it skipped the rewrites of the package. The data itself applies even without the name in `use`. The decisions of a plugin are in a section named after it, for example `nette.linkArguments`, and the files of the package turn them on from the library version for which the rewrite is correct; the pages [Nette |upgrading-nette], [Symfony |upgrading-symfony] and [Laravel |upgrading-laravel] describe what they do.
+
+
+Your Own Renames in a Project
+=============================
+
+You can do for your own code what the upgrade packages do for libraries. Did you rename a class that half the project uses, or move a global function into a namespace? Add a map of what to replace with what to the configuration, and DressCode rewrites every occurrence:
+
+```neon
+upgrading:
+	api:
+		replacedClasses:
+			App\Model\Customer: App\Model\Client
+		replacedFunctions:
+			formatPrice: App\Utils\formatPrice
+```
+
+```php .[before]
+use App\Model\Customer;  // Class `App\Model\Customer` is replaced by `App\Model\Client`.
+
+
+final class OrderMailer
+{
+	public function describe(Customer $customer, float $total): string  // Class `App\Model\Customer` is replaced by `App\Model\Client`.
+	{
+		return $customer->getName() . ': ' . \formatPrice($total);  // Function `formatPrice()` is replaced by `App\Utils\formatPrice()`.
+	}
+}
+```
+
+```php .[after]
+use App\Model\Client;
+
+
+final class OrderMailer
+{
+	public function describe(Client $customer, float $total): string
+	{
+		return $customer->getName() . ': ' . \App\Utils\formatPrice($total);
+	}
+}
+```
+
+The class is rewritten wherever it appears: in an import, in a type, after `new`, in static access and in an attribute, even in a file without a namespace, such as tests. A renamed method, constant or property goes into the map `replacedMembers` in the same way, and a call that is written differently into `replacedCalls`; both need types from PHPStan. A map the project writes always applies, regardless of the sets; package data is a layer beneath it, and the project revokes any of its items with the value `keep`. The page [Replacement Maps |replacement-maps] describes how the maps are written.
+
+
+One Version at a Time, or All at Once
+=====================================
+
+Upgrade the code one major version at a time, as described in [Upgrading Code |upgrade#One Major Version at a Time, by Hand]. In each step, the data thus meets the code of exactly the library version it describes. The data fixes what the newly required version renamed or deleted. The new classes and attributes the data writes into your code are already in vendor, so DressCode can use the types from PHPStan to verify that they exist. And the `@deprecated` annotations in the installed code reveal what will disappear in the next version: the decisions `upgrading.declarations.deprecatedMember` and `deprecatedClass` rewrite the code to the new form right away, or at least show where you will need to change it.
+
+You can also upgrade an application written for very old versions all at once: raise the constraints straight to the current versions, install them and run `dresscode upgrade today` just once. The data survives deletions, so even calls to methods the current version no longer has get fixed. But you lose the annotations of the skipped versions, and where there is no data, you get no fix, just an error that only PHPStan will find.
+
+You can also rewrite the code before you update the library. The key `targets`, which otherwise sets the target PHP version, also says which version of a package the code should be written for, and it takes precedence over `composer.json`:
+
+```neon
+targets:
+	nette/application: '3.2'
+	nette/forms: '3.2'
+```
+
+The code is then rewritten for the API of version 3.2, while vendor still holds the older one. But DressCode only reports a class or attribute the older version does not have yet, because it does not rewrite code to a class the project does not know. The next `dresscode upgrade today` fixes these findings once you raise the constraint and install the new version. Write the version in quotes, otherwise NEON would read it as a number and `3.10` would become `3.1`; that is why DressCode rejects a version without quotes.
+
+The line `Packages` of [`dresscode config` |configuration#What Finally Applies: dresscode config] shows which version the data starts from for each package and where it would lead once you raise the lower bound.
+
+
+What to Watch Out For
+---------------------
+
+DressCode is prepared for the old member to be gone from vendor: it recognizes a call by the type of what it is called on and does not need the declaration of the old member. But after an update, there is one thing it cannot handle.
+
+**A child of a deleted class.** When a library deletes a class that a class of your project extends, PHPStan does not know the parents of the child. The call `$gone->old()` on a variable of the type of the deleted class gets fixed, but `$this->old()` inside the child does not, because DressCode cannot tell that it is a member of the deleted parent. So upgrade a project with such a class using the key `targets` before `composer update`, while the old version is still installed, and let `dresscode upgrade today` do the rest after the update.
+
+
+What Gets Fixed and What Is Only Reported
+=========================================
+
+A fix from the data is not a risky fix, because it changes exactly what the author of the data wrote down. The exceptions are a rewrite after which an expression is evaluated differently than before, for example an argument that is now evaluated only after `??`, and a call to an unqualified global function inside a namespace, which could declare a function of the same name. Such a fix waits for your permission like any [risky fix |configuration#risky-fixes], and until then it is reported with the reason; an expression that would be evaluated twice after the rewrite is not fixed at all. The description of the map [`replacedCalls` |replacement-maps#replacedCalls] lists all the cases.
+
+What the data forbids (`upgrading.api.forbiddenClasses`, `forbiddenMembers`, `forbiddenFunctions`, `forbiddenConstants`) is only reported, because there is either no replacement, or one of a different kind that a human must write. The message says what to do and ends with the version of the library it applies from:
+
+```
+Method `Nette\Http\Request::getReferer()` is deprecated: use `getOrigin()`, which reads the Origin header and gives only the scheme, the host and the port instead of the whole URL of the referring page, since nette/http 3.1.7.
+```
+
+And where the data offers a fix that cannot be made at a particular place in the code, for example because the fix would throw away the expression the method was called on, or because a comment sits between the arguments, the finding is reported with the reason and the code stays as it was.
+
+
+Where to Go Next
+================
+
+- [Upgrading Code |upgrade], how to run an upgrade: with one command, `upgrade today`, or with a [plan, step by step |upgrade-plan].
+- [Nette libraries |upgrading-nette], [Symfony |upgrading-symfony], [Laravel |upgrading-laravel], [Dibi and Texy |upgrading-dibi-and-texy] and [MCP PHP SDK |upgrading-mcp], what their packages cover.
+- [Replacement Maps |replacement-maps], how the data is written, for a project and for library authors.
+- [Types from PHPStan |phpstan-types], without which constants, methods and calls are not rewritten.
+- [Upgrading to a Newer PHP |upgrading-php], when you raise the PHP version along with the libraries.
+
+{{maintitle: Upgrade Packages: How DressCode Upgrades PHP Libraries}}
+{{description: When a library renames a class, method or constant, DressCode rewrites your PHP code using the data from upgrade packages for Nette, Symfony or Laravel.}}

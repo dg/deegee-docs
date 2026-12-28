@@ -13,6 +13,7 @@ dresscode check [cesty...]
 dresscode fix [cesty...]
 dresscode baseline [cesty...]
 dresscode init
+dresscode upgrade estimate|plan|run|tasks|status|abort|today [cíl [verze]]
 dresscode config
 dresscode explain [rozhodnutí]
 dresscode catalogue
@@ -53,7 +54,7 @@ Tyto přepínače patří k příkazům `check` a `fix`; ty, u kterých tabulka 
 |---|---|
 | `-f`, `--format <název>` | formát výstupu (viz [níže |#Formáty výstupu]); i u `baseline` |
 | `--diff` | u `check` zobrazí náhled plánovaných změn; u `fix` ukáže provedené změny; platí pouze ve formátu `console` |
-| `--only <název>` | zúží běh na konkrétní rozhodnutí, sekci, preset, balíček s daty pro upgrade či knihovnu, aniž by měnil jejich hodnoty; funguje i u `config`, `explain` a `catalogue` (ne u `baseline`); lze zadat opakovaně (viz [Konfigurace |configuration#Jedno rozhodnutí na jeden běh: --set a --only]) |
+| `--only <název>` | zúží běh na konkrétní rozhodnutí, sekci, preset, [migrační balíček |upgrade#Upgrade knihovny, kterou udržujete] či knihovnu, aniž by měnil jejich hodnoty; funguje i u `config`, `explain` a `catalogue` (ne u `baseline`); lze zadat opakovaně (viz [Konfigurace |configuration#Jedno rozhodnutí na jeden běh: --set a --only]) |
 | `--fix-risky`, `--fix-risky=<název>` | povolí [rizikové opravy |configuration#risky-fixes] u všech rozhodnutí, nebo (při zadání názvu za `=`) pouze u vybraného rozhodnutí, sekce, presetu, balíčku pro upgrade či knihovny, nejen u těch, která konfigurace jmenuje v klíči `fixRisky`; lze zadat opakovaně; nálezy se ohlásí v každém případě |
 | `--ask-risky` | pouze pro `fix`: provede běžné bezpečné opravy a u zbývajících rizikových úprav se v interaktivním terminálu zeptá na každou zvlášť i s náhledem diffu (`y` ano, `n` ne, `a` povolit i všechny další téhož rozhodnutí, `q` konec) |
 | `--max-warnings <n>` | překročení limitu `n` [varování |configuration#risky-fixes] způsobí exit kód `1`; bez tohoto přepínače varování exit kód nemění |
@@ -63,7 +64,7 @@ Tyto přepínače patří k příkazům `check` a `fix`; ty, u kterých tabulka 
 | `--jobs <n>` | počet paralelních pracovních procesů (`1` spustí běh v jediném procesu); i u `baseline` |
 | `--strict-rules` | porušení kontraktu pravidlem vyvolá chybu namísto varování; slouží pro vývoj vlastních pravidel; i u `baseline` |
 
-U přepínačů `--use`, `--only` a `--fix-risky` se vestavěné presety zapisují zkráceně: `--use nette` je ekvivalentem `dresscode/nette`. Presety z externích pluginů jiných autorů se uvádějí celým názvem (viz [Standardy a sady |configuration#Standardy a sady]). Rozhodnutí a sekce se zapisují svou cestou (např. `--only blankLines` nebo `--only blankLines.aroundMethods`); při překlepu vám hláška automaticky nabídne nejbližší známé jméno (<code>''Unknown preset `modernizaton`. Did you mean `modernizations`?''</code>).
+U přepínačů `--use`, `--only` a `--fix-risky` se vestavěné presety zapisují zkráceně: `--use nette` je ekvivalentem `dresscode/nette`. Stejně zkráceně lze zapsat oficiální balíčky od vendoru `dresscode` (např. `--only upgrade-nette`); presety z externích pluginů jiných autorů se uvádějí celým názvem (viz [Standardy a sady |configuration#Standardy a sady]). Rozhodnutí a sekce se zapisují svou cestou (např. `--only blankLines` nebo `--only blankLines.aroundMethods`); při překlepu vám hláška automaticky nabídne nejbližší známé jméno (<code>''Unknown preset `modernizaton`. Did you mean `modernizations`?''</code>).
 
 
 dresscode fix .[#fix]
@@ -93,6 +94,47 @@ Příkaz `init` vytvoří konfiguraci `dresscode.neon` přesně na míru vašemu
 | `--formatter <soubor>` | načte cesty a pravidla z existující konfigurace jiného formátovače (i když je napsaná v PHP) |
 | `--jobs <n>` | počet procesů pro paralelní měření kódu |
 | `-f`, `--format json` | vygeneruje strukturovaný dokument pro externí nástroje nebo AI agenty |
+
+
+dresscode upgrade .[#upgrade]
+=============================
+
+Příkaz `upgrade` přepíše kód na nové API knihoven a PHP. Podpříkaz `upgrade today` to udělá pro verze, které projekt už vyžaduje v `composer.json` (funguje i bez konfiguračního souboru, respektuje styl vašeho kódu a chybějící data pro upgrade nabídne doinstalovat); ostatní podpříkazy upgrade změří, naplánují a provedou po krocích. Průvodce najdete na stránkách [Upgrade kódu |upgrade] a [Plán upgradu krok za krokem |upgrade-plan].
+
+Samotný příkaz `dresscode upgrade` bez dalších argumentů vypíše přehled svých podpříkazů. Tyto měří, plánují a provádějí plán, říkají, kde stojí, nebo vracejí, co změnil nedokončený běh:
+
+| příkaz, přepínač | význam |
+|---|---|
+| `upgrade estimate [<cíl> [<verze>]]` | pasivně změří dopad upgradu bez zápisu na disk |
+| `upgrade plan [<cíl> [<verze>]]` | zobrazí odhad a sestaví plán upgradu rozdělený do kroků (nic nemění) |
+| `--save` | u příkazu `plan` navíc plán fyzicky uloží do `dresscode-upgrade.neon` |
+| `upgrade run [<cíl> [<verze>]]` | se zadaným cílem plán uloží a provede; bez cíle provede uložený plán od místa, kde kód zrovna je |
+| `upgrade tasks` | vypíše všechny zbývající ruční úkoly z uloženého plánu bez modifikace kódu |
+| `upgrade status` | přehledně ukáže aktuální stav uloženého plánu a stav záloh pro případný rollback; žádnou opravu nepustí |
+| `upgrade abort` | bezpečně obnoví soubory rozpracovaného kroku, vrátí `composer.json` i lock do původního stavu a spustí `composer install`; s `--dry-run` pouze vypíše, co by obnovil a co by nechal |
+| `--step <n>` | u příkazu `run` vykoná výhradně zadaný krok `n` |
+| `--commit` | u příkazu `run` automaticky vytvoří Git commit pro každé téma, jehož krok úspěšně prošel testy |
+| `--discard` | po přerušeném běhu umožní příkazu `run` pokračovat z aktuálního stavu na disku a příkazu `plan --save` povolí přepsat nehotový plán; u `run` také zapomene necommitnutý krok, který plán mezitím změnil |
+| `--test-command <příkaz>`, `--quick-test-command <příkaz>` | testovací příkaz projektu se zástupným symbolem `{junit}`; krok, po kterém testy nově spadnou, se automaticky zrevertuje |
+| `--library`, `--no-library` | naplánuje projekt striktně jako knihovnu (která omezení pouze rozšiřuje), nebo jako aplikaci, bez ptaní |
+| `--yes` | u příkazu `run` povolí automatickou úpravu `composer.json` a instalaci balíčků bez dotazování i mimo interaktivní terminál; bez něj a bez terminálu běh Composer ani nespustí |
+| `--types`, `--no-types` | vynutí měření s typovou analýzou PHPStanu, nebo bez ní, bez ptaní |
+| `--offline` | měří bez přístupu k síti pouze s využitím lokální cache Packagistu a stavu lock souboru |
+| `--paths <cesta>` | zúží odhad i z něj odvozený plán na konkrétní soubory či adresáře |
+| `--format <console,json>` | výstup jako čitelný text, nebo jako JSON pro AI agenty a skripty (dokument nese kořen `root` a u uloženého plánu i otisk `planIdentity`, podle kterého nástroj pozná, o kterém plánu mluví; `json` se nikdy neptá) |
+
+Doplňující příkaz `upgrade today` přepisuje kód na místě:
+
+| přepínač | význam |
+|---|---|
+| `--modernize` | navíc aplikuje syntaktické modernizace nového PHP (sada `modernizations`) |
+| `--ask-risky` | po dokončení bezpečných oprav projde zbývající rizikové zásahy v interaktivním dialogu s diffem; jen v interaktivním terminálu |
+| `--fix-risky`, `--fix-risky=<název>` | povolí rizikové opravy u všech rozhodnutí, nebo jen u jmenovaného rozhodnutí, sekce, presetu, balíčku či knihovny |
+| `--only <název>` | zúží běh na konkrétní balíček, knihovnu, sekci, rozhodnutí či preset; lze zadat opakovaně |
+| `--yes` | automaticky doinstaluje chybějící data pro upgrade bez dotazování, i mimo terminál |
+| `--max-warnings <n>` | překročení limitu `n` varování vyvolá exit kód 1 (vhodné do CI) |
+
+Kromě toho `upgrade today` přebírá standardní volby příkazu `fix`: `--paths`, `--config`, `--use`, `--set`, `--format`, `--jobs` a další (viz [Přepínače |#Přepínače všech příkazů]). Přepínač `--diff` nepodporuje.
 
 
 dresscode config .[#config]
@@ -195,7 +237,7 @@ src/Cart.php:13:10: warning: The `in_array()` call must pass `$strict = true`. [
 src/Order.php:16:3: error: The line is 144 characters long, more than 140. [file.longLines]
 \--
 
-Formát `agent` je vytvořen na míru AI agentům, kteří právě upravili kód: namísto tabulek používá ucelené instrukční věty, u přepsaného souboru přehledně ukáže diff provedených změn (včetně jmenovitě odstraněných importů) a u každého zbývajícího porušení přesně poradí, jak ho vyřešit. Varování ke konfiguraci záměrně vynechává. Podporují jej příkazy `check`, `fix` a `baseline`; `init` a `migrate` předávají agentovi formát `json` (podrobnosti přináší stránka [AI agenti |ai-agents]).
+Formát `agent` je vytvořen na míru AI agentům, kteří právě upravili kód: namísto tabulek používá ucelené instrukční věty, u přepsaného souboru přehledně ukáže diff provedených změn (včetně jmenovitě odstraněných importů) a u každého zbývajícího porušení přesně poradí, jak ho vyřešit. Varování ke konfiguraci záměrně vynechává. Podporují jej příkazy `check`, `fix`, `baseline` a `upgrade today`; `init`, `migrate` a ostatní příkazy `upgrade` předávají agentovi formát `json` (podrobnosti přináší stránka [AI agenti |ai-agents]).
 
 Formát `checkstyle` produkuje standardní XML, kterému rozumí Jenkins, nástroj `cs2pr` a další CI systémy; u `fix` jsou v něm, stejně jako u `github`, porušení, která oprava nechala.
 
@@ -296,6 +338,7 @@ Exit kódy
 | `1` | hotovo, ale v kódu zůstala práce pro vývojáře |
 | `2` | nedokončeno, protože něco nešlo zpracovat |
 | `3` | chyba v syntaxi příkazové řádky nebo v konfiguraci: neznámý přepínač, neplatný konfigurační klíč či hodnota, chybějící konfigurace |
+| `4` | běh plánu upgradu čeká na krok mimo DressCode |
 
 Tato stupnice platí jednotně pro všechny příkazy. Co přesně který kód znamená u jednotlivých příkazů:
 
@@ -303,6 +346,11 @@ Tato stupnice platí jednotně pro všechny příkazy. Co přesně který kód z
 - `baseline`: `1`, když ho spustíte nad kódem, který by `fix` ještě změnil.
 - `init`: `2`, když měřil kód bez souborů, v nichž selhala pravidla.
 - `migrate config`: `0` i tehdy, když něco nepřenese, protože co chybí, zapíše na konec souboru. `migrate suppressions`: `2`, když přeskočí soubor; neznámá jména a potlačení s větším dosahem jen vypíše ke kontrole.
+- `upgrade estimate` a `upgrade plan`: `0` i tehdy, když najdou spoustu práce, protože nálezy jsou jejich odpovědí; `2`, když nemohly projekt prověřit celý: nezpracovaly některý soubor, chyběla jim data pro upgrade nebo odpověď Composeru.
+- `upgrade run`: `1`, když zbývají ruční úkoly, krok se vrátil kvůli pádům testů, závěrečná kontrola našla nové nálezy nebo předchozí běh skončil uprostřed kroku; `2`, když nezpracoval soubor, testy neběží už před prvním krokem nebo Git odmítl commit u `--commit`; `4`, když čeká na zvednutí verzí v `composer.json` (i když ho Composer nedokončil) nebo na ruční krok, dokud lock soubor cílovou verzi nepustí, a při běhu uvnitř jiného nástroje i po aktualizaci balíčků, kdy je potřeba zavolat `upgrade run` znovu (viz [Plán upgradu krok za krokem |upgrade-plan#Provedení plánu]).
+- `upgrade tasks`: `1`, když zbývá ruční úkol nebo komentář `dresscode:ignore` bez důvodu, `2`, když nezpracoval soubor.
+- `upgrade status`: vždy `0`.
+- `upgrade abort`: `1`, když nechal soubor beze změny nebo selhal příkaz `composer install`.
 
 Selhání na jednom konkrétním souboru celý běh nezastaví: soubor se ohlásí jako nezpracovaný, nic se do něj nezapíše a kontrola plynule pokračuje na dalších souborech. Riziková oprava čekající na svolení, která mění chování kódu ze své podstaty, představuje plnohodnotné porušení a drží exit kód na hodnotě `1`, dokud ji neschválíte nebo nezapíšete do baseline; oprava, o níž by rozhodly typy či `nameResolution`, má charakter varování.
 

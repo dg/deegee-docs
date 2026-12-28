@@ -13,6 +13,7 @@ dresscode check [paths...]
 dresscode fix [paths...]
 dresscode baseline [paths...]
 dresscode init
+dresscode upgrade estimate|plan|run|tasks|status|abort|today [target [version]]
 dresscode config
 dresscode explain [decision]
 dresscode catalogue
@@ -53,7 +54,7 @@ These options apply to `check` and `fix`; those the table marks "also for `basel
 |---|---|
 | `-f`, `--format <name>` | the output format, see [below |#Output Formats]; also for `baseline` |
 | `--diff` | for `check`, shows what `fix` would change; for `fix`, what it changed; only in the `console` format |
-| `--only <name>` | narrows the run to the named decision, section, preset, package with upgrade data or library the data is about, without changing values; also works for `config`, `explain` and `catalogue`, not for `baseline`; may be given several times, see [Configuration |configuration#One Decision for One Run: --set and --only] |
+| `--only <name>` | narrows the run to the named decision, section, preset, [upgrade package |upgrade#Upgrading a Library You Maintain] or library the data is about, without changing values; also works for `config`, `explain` and `catalogue`, not for `baseline`; may be given several times, see [Configuration |configuration#One Decision for One Run: --set and --only] |
 | `--fix-risky`, `--fix-risky=<name>` | applies the [risky fixes |configuration#risky-fixes] of all decisions, or with a name, only of that decision, section, preset, upgrade package or library, not just of those the configuration names in the `fixRisky` key; may be given several times, the name goes after `=`; they are reported either way |
 | `--ask-risky` | only for `fix`: fixes as usual, then asks about each remaining risky fix separately, shows its diff and makes those you accept (`y` yes, `n` no, `a` this one and all further ones of that decision, `q` quit); only in an interactive terminal |
 | `--max-warnings <n>` | more than `n` [warnings |configuration#risky-fixes] means exit code `1`; without it, warnings do not change the exit code |
@@ -63,7 +64,7 @@ These options apply to `check` and `fix`; those the table marks "also for `basel
 | `--jobs <n>` | the number of worker processes; `1` means running in a single process; also for `baseline` |
 | `--strict-rules` | a rule that breaks its contract is an error, not a warning; for developing your own rules; also for `baseline` |
 
-With `--use`, `--only` and `--fix-risky`, write a built-in preset without the vendor: `--use nette` is the same as `--use dresscode/nette`. A preset from a plugin of another vendor is written in full (see [Standards and Sets |configuration#Standards and Sets]). Decisions and sections are written by their path, `--only blankLines` or `--only blankLines.aroundMethods`, and on a typo, the message offers the closest known name (<code>''Unknown preset `modernizaton`. Did you mean `modernizations`?''</code>).
+With `--use`, `--only` and `--fix-risky`, write a built-in preset without the vendor: `--use nette` is the same as `--use dresscode/nette`. So is a package of the vendor `dresscode`, `--only upgrade-nette`; a preset from a plugin of another vendor is written in full (see [Standards and Sets |configuration#Standards and Sets]). Decisions and sections are written by their path, `--only blankLines` or `--only blankLines.aroundMethods`, and on a typo, the message offers the closest known name (<code>''Unknown preset `modernizaton`. Did you mean `modernizations`?''</code>).
 
 
 dresscode fix .[#fix]
@@ -93,6 +94,47 @@ dresscode init .[#init]
 | `--formatter <file>` | reads the configuration of this formatter, even one written in PHP |
 | `--jobs <n>` | how many processes share the measuring |
 | `-f`, `--format json` | one document for a tool or an AI agent instead of the report |
+
+
+dresscode upgrade .[#upgrade]
+=============================
+
+`upgrade` rewrites the code to the new API of libraries and PHP. `upgrade today` does it for the versions the project already requires in `composer.json`: it works even without a configuration, writes in the style the project follows, and offers to install missing upgrade data. The other subcommands estimate, plan and carry out an upgrade step by step. The guides are [Code Upgrade |upgrade] and [The Upgrade Plan Step by Step |upgrade-plan].
+
+A bare `dresscode upgrade` lists its commands. They measure, plan and carry out the plan, report where it stands, or restore what an unfinished run changed:
+
+| command, option | meaning |
+|---|---|
+| `upgrade estimate [<target> [<version>]]` | measures what the upgrade would change, without changing anything |
+| `upgrade plan [<target> [<version>]]` | prints the estimate and the plan of the upgrade step by step, changing nothing |
+| `--save` | with `plan`, also saves the plan into `dresscode-upgrade.neon` |
+| `upgrade run [<target> [<version>]]` | with a target, saves the plan and carries it out; without one, carries out the saved plan from wherever the code is now |
+| `upgrade tasks` | lists the manual tasks of the saved plan still left in the code, changing nothing |
+| `upgrade status` | says where the saved plan stands and what a run keeps so that it can be undone, without running any fix |
+| `upgrade abort` | restores the files of an unfinished step, and `composer.json` and the lock file as they were before the versions were raised, then runs `composer install`; with `--dry-run`, it only says what it would restore and what it would leave |
+| `--step <n>` | with `run`, carries out step `n` alone |
+| `--commit` | with `run`, commits each topic whose step passed the tests |
+| `--discard` | after a run interrupted in the middle of a step, lets `run` continue from the code as it is and `plan --save` save a new plan; with `run`, also forgets an uncommitted step the plan has changed since |
+| `--test-command <command>`, `--quick-test-command <command>` | the command that tests the project, with `{junit}`; a step after which a test newly fails is reverted |
+| `--library`, `--no-library` | plans the project as a library, which widens its constraints, or as an application, without asking |
+| `--yes` | with `run`, changes `composer.json` and updates the packages without asking, even outside a terminal; without it and without a terminal, the run does not even call Composer |
+| `--types`, `--no-types` | measures with the types from PHPStan, or without them, even where the configuration turns them on, without asking |
+| `--offline` | measures without network access, with what it remembers from Packagist and what the lock knows |
+| `--paths <path>` | narrows the estimate, and the plan made from it, to files or directories |
+| `--format <console,json>` | the estimate, the plan, a run of it, `upgrade tasks` and `upgrade status` as text, or as data for a tool or an AI agent; the document carries the root of the project in `root`, and for a saved plan also `planIdentity`, a fingerprint of the plan file that tells a tool which plan the document is about; `json` never asks |
+
+The remaining command, `upgrade today`, rewrites the code in place:
+
+| option | meaning |
+|---|---|
+| `--modernize` | also rewrites the code to newer PHP constructs (the `modernizations` set) |
+| `--ask-risky` | after the upgrade, asks about each remaining risky fix separately and shows its diff; only in an interactive terminal |
+| `--fix-risky`, `--fix-risky=<name>` | applies the risky fixes of all decisions, or only of the named decision, section, preset, package or library |
+| `--only <name>` | narrows the run to an upgrade package, a library, a decision, a section or a preset; may be given several times |
+| `--yes` | installs missing data without asking, even outside a terminal |
+| `--max-warnings <n>` | ends with exit code 1 when more than `n` warnings are left, for example in CI |
+
+Apart from these, `upgrade today` accepts the options of `fix`: `--paths`, `--config`, `--use`, `--set`, `--format`, `--jobs` and others (see [Options |#Options of Every Command]). It does not accept `--diff`.
 
 
 dresscode config .[#config]
@@ -195,7 +237,7 @@ src/Cart.php:13:10: warning: The `in_array()` call must pass `$strict = true`. [
 src/Order.php:16:3: error: The line is 144 characters long, more than 140. [file.longLines]
 \--
 
-`agent` is for an AI agent that has just edited the file: sentences instead of a table, for a rewritten file a diff of what is already written, naming the removed imports, and for each remaining violation what to do about it. It leaves out warnings about the configuration. `check`, `fix` and `baseline` support it; `init` and `migrate` give an agent the `json` format. The [AI Agents |ai-agents] page shows an example and how to set it up.
+`agent` is for an AI agent that has just edited the file: sentences instead of a table, for a rewritten file a diff of what is already written, naming the removed imports, and for each remaining violation what to do about it. It leaves out warnings about the configuration. `check`, `fix`, `baseline` and `upgrade today` support it; `init`, `migrate` and the other `upgrade` commands give an agent the `json` format. The [AI Agents |ai-agents] page shows an example and how to set it up.
 
 `checkstyle` is XML that Jenkins, the `cs2pr` tool and other CI tools understand; for `fix`, as with `github`, it contains the violations the fix left.
 
@@ -296,6 +338,7 @@ Exit Codes
 | `1` | done, but work is left for a person |
 | `2` | incomplete, because something could not be processed |
 | `3` | an error on the command line or in the configuration: an unknown option, key or value, a missing configuration |
+| `4` | a run of the upgrade plan waits for a step outside DressCode |
 
 These codes apply to every command. What each of them means for the individual commands:
 
@@ -303,6 +346,11 @@ These codes apply to every command. What each of them means for the individual c
 - `baseline`: `1` when it is run over code that `fix` would still change.
 - `init`: `2` when it measured without the files in which a rule failed.
 - `migrate config`: `0` even when something is not carried over, because what is missing is written at the end of the file. `migrate suppressions`: `2` when it skips a file; unknown names and suppressions that reach further are only listed for review.
+- `upgrade estimate` and `upgrade plan`: `0` even when they find a lot of work, because that work is their answer; `2` when they could not examine everything: they missed a file, upgrade data or an answer from Composer.
+- `upgrade run`: `1` for manual tasks left, a step reverted because of the tests, more findings of the check at the end of the plan, or a previous run interrupted in the middle of a step; `2` for a file it missed, tests that fail to run even before the first step, or a commit Git refused with `--commit`; `4` while it waits for the versions in `composer.json` to be raised, including when Composer did not finish raising them, or at a manual step until the lock file allows the target version; inside another program, also after the versions are raised, after which `upgrade run` must be run again (see [The Upgrade Plan Step by Step |upgrade-plan#Carrying Out the Plan]).
+- `upgrade tasks`: `1` for a manual task left or a `dresscode:ignore` comment without a reason, `2` for a file it missed.
+- `upgrade status`: always `0`.
+- `upgrade abort`: `1` for a file it left unchanged, or a failed `composer install`.
 
 The failure of one file does not stop the run: the file is reported as failed, nothing is written into it, and the run continues with the other files. A risky fix that waits for permission and changes the behavior of the code by its nature is a violation like any other, and it keeps the exit code at `1` until someone applies it or adds it to the baseline; one that types or `nameResolution` would decide is a warning.
 

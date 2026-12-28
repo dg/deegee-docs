@@ -1,0 +1,182 @@
+Přechod na Laravel 13
+*********************
+
+.[perex]
+Oficiální [průvodce upgradem |https://laravel.com/docs/13.x/upgrade] odhaduje přechod z Laravelu 12 na 13 na deset minut. Ve vašem PHP kódu mění Laravel 13 hlavně názvy: middleware `VerifyCsrfToken` se nově jmenuje `PreventRequestForgery` a `$request->get()` střídá `input()`. Úloha ve frontě navíc může místo vlastností deklarovat atributy `#[Tries]` a `#[Timeout]`. S balíčkem `dresscode/upgrade-laravel` provede DressCode všech jedenáct změn API sám, nabídne vám atributy a ohlásí, co zbývá dořešit ručně.
+
+
+Jak to vypadá
+=============
+
+Těchto šest řádků pochází z aplikace pro Laravel 12.0 a každý z nich používá API, které Laravel během řady 12.x označil za zastaralé nebo ve verzi 13 změnil:
+
+```php .[before]
+$middleware->validateCsrfTokens(except: ['stripe/*']);
+$coupon = $request->get('coupon');
+$single = $items->containsOneItem();
+$failed = $attempt->exceptionOccurred;
+$queue = $busy->connection;
+$this->withoutMiddleware(VerifyCsrfToken::class);
+```
+
+Jakmile zvednete `laravel/framework` na `^13.0`, DressCode je v jediném běhu přepíše pro Laravel 13 a upraví i import middlewaru:
+
+```php .[after]
+$middleware->preventRequestForgery(except: ['stripe/*']);
+$coupon = $request->input('coupon');
+$single = $items->hasSole();
+$failed = $attempt->exception !== null;
+$queue = $busy->connectionName;
+$this->withoutMiddleware(PreventRequestForgery::class);
+```
+
+Dva z těchto řádků by na Laravelu 13 selhaly: události `JobAttempted` a `QueueBusy` už vlastnosti `$exceptionOccurred` a `$connection` nemají. Zbývající čtyři fungují dál, protože Laravel 13 stará jména ponechává, většinou jako zastaralá. Z typů v PHPStanu DressCode přesně ví, že `$request` je požadavek a `$items` kolekce, takže `get()` přepíše jen tam, kde se volá nad požadavkem.
+
+
+Krok za krokem
+==============
+
+Samotný DressCode vyžaduje PHP 8.4 nebo novější, zatímco Laravelu 13 stačí PHP 8.3. Pokud aplikace běží na PHP 8.4, přidejte DressCode do projektu jako vývojovou závislost spolu s PHPStanem, který mu předá typy:
+
+```shell
+composer require --dev dresscode/upgrade-laravel phpstan/phpstan
+```
+
+Jestliže aplikaci zatím musíte instalovat na PHP 8.2 nebo 8.3, nainstalujte DressCode globálně, jak popisuje kapitola [Kde DressCode běží |upgrade#Kde DressCode běží].
+
+1. Začněte s čistým pracovním stromem v Gitu. Pokud `require.php` v `composer.json` ještě dovoluje PHP 8.2, zvedněte ho nejprve na 8.3; postup ukazuje stránka [Přechod na novější PHP |upgrading-php].
+2. Pokud projekt ještě nemá `dresscode.neon`, vytvořte ho příkazem `dresscode init`: plán kód přepíše ve stylu, který konfigurace drží, a `upgrade run` se bez ní nespustí.
+3. Změřte, kolik práce upgrade dá: `dresscode upgrade estimate laravel/framework 13.0`. Řádek `Composer` řekne, jestli Laravel 13 něco v `composer.lock` nepouští.
+4. Uložte si plán i s příkazem pro testy: `dresscode upgrade plan laravel/framework 13.0 --save --test-command "vendor/bin/phpunit --log-junit {junit}"`.
+5. Spusťte plán: `dresscode upgrade run`. Po každém kroku proběhnou testy a krok, po kterém nově spadne test, se vrátí. V kroku s Composerem se vás DressCode zeptá na svolení zvednout `laravel/framework` na `^13.0`.
+6. Projděte zbývající ruční úkoly a spouštějte `upgrade run` znovu, dokud běh neskončí stavem `UPGRADED`. Na závěr si projděte oficiálního průvodce kvůli změnám v chování a konfiguraci.
+
+Pokud jste `laravel/framework` na `^13.0` zvedli sami, vystačíte si s obyčejným `dresscode upgrade today`. Celý postup s testy, commity a ručními úkoly popisuje [Plán upgradu krok za krokem |upgrade-plan].
+
+
+Co se přepíše
+=============
+
+Tabulky shrnují všechny změny mezi Laravelem 12.0 a 13 zachycené v datech balíčku `dresscode/upgrade-laravel`, každou ověřenou reálným během DressCode. Data najdete v souboru [framework.neon |https://github.com/dg/dresscode-upgrade-laravel/blob/master/upgrading/framework.neon], v sekcích `since 12.4` až `since 13`.
+
+
+Laravel 13
+----------
+
+| staré API | nové API |
+|---|---|
+| `VerifyCsrfToken`, `ValidateCsrfToken` | `PreventRequestForgery` |
+| `$middleware->validateCsrfTokens()` | `$middleware->preventRequestForgery()` |
+| `$event->connection` události `QueueBusy` | `$event->connectionName` |
+| `$event->exceptionOccurred` události `JobAttempted` | `$event->exception !== null` |
+
+Middleware DressCode přejmenuje všude, kde se na třídu odkazuje: v importu, v `extends` i v zápisu `::class`, například ve `withoutMiddleware()` v testech. Průvodce upgradem řadí tuto změnu mezi ty s vysokým dopadem a doplňuje, že `VerifyCsrfToken` a `ValidateCsrfToken` v kódu zůstávají jako zastaralé aliasy.
+
+
+Zastaralé během Laravelu 12.x
+-----------------------------
+
+| staré API | nové API | zastaralé od |
+|---|---|---|
+| `$request->get('page')`, `Request::get('page')` | `$request->input('page')`, `Request::input('page')` | 12.51 |
+| `$collection->containsManyItems()` | `$collection->hasMany()` | 12.50 |
+| `$collection->containsOneItem()` | `$collection->hasSole()` | 12.49 |
+| `$this->possibleModels()` v generátorovém příkazu | `$this->findAvailableModels()` | 12.38 |
+| `PostgresGrammar::cascadeOnTrucate()` | `PostgresGrammar::cascadeOnTruncate()` | 12.5 |
+
+Dokud `composer.json` povoluje `^12.0`, DressCode tato místa pouze ohlásí, protože kód musí fungovat i na Laravelu 12.0. Přepíše je teprve ve chvíli, kdy spodní mez dosáhne verze, která je zavrhla, a po navýšení na `^13.0` se to stane u všech najednou. Volání přes fasádu `Request::get()` přepíše jen tehdy, když zná její obsah; to zajistí přítomnost Larastanu v projektu, viz [Upgrade Laravel |upgrading-laravel#Instalace].
+
+
+Atributy Laravelu 13
+====================
+
+V Laravelu 13 může třída deklarovat pomocí atributu to, co dříve zapisovala vlastností. [Poznámky k vydání |https://laravel.com/docs/13.x/releases] zmiňují atributy pro fronty `#[Tries]`, `#[Backoff]`, `#[Timeout]` a `#[FailOnTimeout]` a dodávají, že další najdete v Eloquentu i v dalších částech frameworku. Původní vlastnosti fungují dál, atributy jsou proto nabídkou, nikoliv opravou. Data balíčku jich znají 33 a nabízejí je jako náhradu za 33 vlastností i metodu `getRouteKeyName()`. Získáte je s ostatními daty, a když uvedete balíček v klíči `use`, zapnou se i jeho přepisy:
+
+```neon
+typeAnalysis: phpstan
+
+use:
+	- perCs           # váš standard
+	- deprecations
+	- upgrade-laravel
+```
+
+Úloha pro frontu napsaná pro Laravel 12:
+
+```php .[before]
+class ImportOrders implements ShouldQueue, ShouldBeUnique
+{
+	public $tries = 3;
+
+	public $timeout = 120;
+
+	public $backoff = [10, 60];
+
+	public $uniqueFor = 3600;
+
+
+	public function handle(): void
+	{
+	}
+}
+```
+
+Po spuštění `dresscode fix`, který rovnou doplní i čtyři importy z `Illuminate\Queue\Attributes`:
+
+```php .[after]
+#[Tries(3)]
+#[Timeout(120)]
+#[Backoff([10, 60])]
+#[UniqueFor(3600)]
+class ImportOrders implements ShouldQueue, ShouldBeUnique
+{
+	public function handle(): void
+	{
+	}
+}
+```
+
+Atributy pokrývají úlohy ve frontě, listenery, maily i notifikace (`#[Connection]`, `#[Queue]`, `#[Delay]`, `#[MaxExceptions]`, `#[FailOnTimeout]`, `#[DeleteWhenMissingModels]` a čtyři výše uvedené), modely (`#[Table]`, `#[Fillable]`, `#[Hidden]`, `#[WithoutTimestamps]`, `#[RouteKey]` a další), konzolové příkazy (`#[Signature]`, `#[Description]`), formulářové requesty i API resources. Třída, která takovou vlastnost sama čte, například přes `$this->tries`, si ji ponechá, protože jejím smazáním by se kód rozbil. DressCode na to pouze upozorní a řádek nechá být; stejně naloží i s abstraktní třídou:
+
+```
+Property `Illuminate\Contracts\Queue\ShouldQueue::$tries` is replaced by the attribute `#[Illuminate\Queue\Attributes\Tries]`, but the class reads it itself.
+```
+
+Data zapnou také přepis, který nahradí předponu `scope` v názvu lokálního scope atributem `#[Scope]` z Laravelu 12.4. Jde o rizikovou opravu (risky fix), protože DressCode z jednoho souboru nevidí případné volání `scopePublished()` původním jménem jinde v projektu, a proto vyžaduje přepínač `--fix-risky`. Příklad na modelu najdete na stránce [Upgrade Laravel |upgrading-laravel#Nový zápis modelů].
+
+Pokud o atributy nestojíte, vypněte je v konfiguraci:
+
+```neon
+upgrading:
+	api:
+		attributeForMember: keep
+```
+
+
+Co zůstane na vás
+=================
+
+Pro přechod z Laravelu 12 na 13 neobsahují data balíčku žádné API, které by zmizelo bez náhrady, takže žádné takové místo DressCode neohlásí. Upozorní ale na třídy, které implementují kontrakt a chybí jim metoda, kterou do něj Laravel 13 nově přidal. Průvodce upgradem uvádí `touch()` u cache `Store`, `dispatchAfterResponse()` u `Dispatcher`, `eventStream()` u `ResponseFactory`, `markEmailAsUnverified()` u `MustVerifyEmail` a čtyři metody kontraktu `Queue`, například `pendingSize()`. Přímo v nainstalovaném frameworku je i bez externích dat odhalí rozhodnutí `mistakes.unimplementedAbstractMethod` ze sady `deprecations`:
+
+```
+Class `ArrayStore` does not implement the abstract `Illuminate\Contracts\Cache\Store::touch()`.
+```
+
+Zbytek [průvodce upgradem |https://laravel.com/docs/13.x/upgrade] se věnuje změnám v chování a konfiguraci, které žádná data pro upgrade nezachytí. Projděte si ho především kvůli těmto bodům:
+
+- balíčky, které musíte povýšit společně s frameworkem: `laravel/tinker` na `^3.0`, `phpunit/phpunit` na `^12.0`, `pestphp/pest` na `^4.0`,
+- výchozí předpony cache a názvy session cookies, které nově používají pomlčky; nastavením `CACHE_PREFIX`, `REDIS_PREFIX` a `SESSION_COOKIE` zachováte ty původní,
+- volby `serializable_classes` pro cache a `serialization` pro session, které vymezují, jaké PHP objekty lze deserializovat,
+- volání `upsert()` s prázdným parametrem `uniqueBy`, které nově vyhodí výjimku, a dotazy `DELETE` s `JOIN` v MySQL, jež nově respektují klauzule `ORDER BY` a `LIMIT`,
+- pomocná funkce `array_first()` z balíčku `laravel/helpers`, která může kolidovat se stejnojmennou funkcí z polyfillu pro PHP 8.5; DressCode nechává `array_first()` beze změny, protože nedokáže určit, kterou z obou funkcí máte na mysli, a průvodce doporučuje přejít na `Arr::first()`.
+
+
+Kam dál
+=======
+
+- [Upgrade Laravel |upgrading-laravel], co vše balíček pokrývá od Laravelu 6 výše, včetně `casts()` a `#[Scope]`.
+- [Plán upgradu krok za krokem |upgrade-plan], detailní průvodce odhadem, plánem i samotným provedením.
+- [Typy z PHPStanu |phpstan-types], aby se metody přepisovaly jen na správných objektech.
+
+{{maintitle: Přechod z Laravelu 12 na 13: automatický přepis kódu}}
+{{description: Upgrade z Laravelu 12 na 13: co DressCode přepíše sám, které vlastnosti nahradí atributy jako #[Tries] a co zůstane na vás.}}

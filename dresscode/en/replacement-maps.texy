@@ -38,7 +38,7 @@ A map declared in your project configuration always applies. However, maps targe
 How a Member Is Written
 =======================
 
-In map keys targeting class members (`replacedMembers`, `replacedCalls`, `forbiddenMembers`), members are written using standard PHP syntax with fully qualified class names:
+In map keys targeting class members (`replacedMembers`, `replacedCalls`, `nette.flagsAsNamedArguments`, `forbiddenMembers`), members are written using standard PHP syntax with fully qualified class names:
 
 | notation | what it is |
 |---|---|
@@ -250,7 +250,7 @@ forbiddenFunctions:
 
 A call like `elixir('app.css')` is reported as <code>''Function `elixir()` is forbidden: use `vite()` for an asset built by Vite.''</code>. An identifier listed as a standalone list item (`- dump*`) represents an entry without an explanatory sentence, ending the message with the identifier name: `dumpVars($x)` is reported as <code>''Function `dumpVars()` is forbidden.''</code>. Only project configurations may omit the sentence; package data files must always provide an explanation.
 
-For entries originating from package data files, the message is more specific. Instead of `forbidden`, the report states `deprecated` if the currently installed package still contains the symbol, and `removed` if it has been deleted; for built-in PHP functions and constants, DressCode detects this even without static type analysis. The message is appended with the release version that deprecated the construct (`, since acme/lib 3.0`), and for entries without a sentence, the version stands alone: <code>''Function `strftime()` is deprecated: since PHP 8.1.''</code>
+For entries originating from package data files, the message is more specific. Instead of `forbidden`, the report states `deprecated` if the currently installed package still contains the symbol, and `removed` if it has been deleted or made private; for built-in PHP functions and constants, DressCode detects this even without static type analysis. The message is appended with the release version that deprecated the construct (`, since acme/lib 3.0`), and for entries without a sentence, the version stands alone: <code>''Function `strftime()` is deprecated: since PHP 8.1.''</code>
 
 Keys for `forbiddenClasses` and `forbiddenMembers` use the exact same syntax as other maps (including argument shapes and magic methods); `'Symfony\Component\HttpFoundation\Request::$query::set'` forbids property writes while leaving reads permitted. Subclass method declarations matching a forbidden name are reported as well. These maps are also valuable for replacements that alter types or behavior (such as replacing a string with an enum or an array with an iterator), where automated fixes could introduce subtle regressions.
 
@@ -268,19 +268,20 @@ forbiddenConstants:
 Data Files
 ==========
 
-A library or upgrade package ships replacement maps in NEON files (one file per library) inside a directory declared in its `composer.json` under `extra.dresscode.upgrading-dir`. DressCode automatically discovers and loads every `*.neon` file inside it. The declaration looks like this:
+A library or upgrade package ships replacement maps in NEON files (one file per library) inside a directory declared in its `composer.json` under `extra.dresscode.upgrading-dir`. DressCode automatically discovers and loads every `*.neon` file inside it. The `packages` key enumerates the exact packages described:
 
 ```json
 {
 	"extra": {
 		"dresscode": {
-			"upgrading-dir": "upgrading"
+			"upgrading-dir": "upgrading",
+			"packages": ["nette/forms", "nette/http"]
 		}
 	}
 }
 ```
 
-DressCode inspects these declarations directly from `composer.json` and file contents without executing package code. Besides `upgrading-dir`, DressCode only recognizes the `plugin` key under `extra.dresscode` (see [Your Own Preset and Plugin |presets-and-plugins]); any unrecognized key is skipped with a warning, as it may belong to a newer DressCode release.
+DressCode inspects these declarations directly from `composer.json` and file contents without executing package code. Based on the `packages` list, `dresscode upgrade today` detects which packages a project is missing and prompts to install them (currently supported for packages from the `dresscode` vendor). The list must therefore accurately name the libraries covered by the files; whole vendors can be matched with a trailing slash (`nette/`). Besides `upgrading-dir` and `packages`, DressCode only recognizes the `plugin` key under `extra.dresscode` (see [A Package for Upgrading an Ecosystem |#A Package for Upgrading an Ecosystem]); any unrecognized key is skipped with a warning, as it may belong to a newer DressCode release.
 
 A data file starts with the `package` key naming the package it describes, followed by versioned `since <version>` sections. The package name can also be `php`: this is how DressCode maintains its internal deprecation database for PHP itself in `src/Rules/Upgrading/php.neon`, evaluated against your project's target PHP version:
 
@@ -301,19 +302,20 @@ since 3.2.1:
 
 - **Files do not define intent.** What one version introduces as a modern syntax alternative usually becomes a formal deprecation in a subsequent release, and the `since <version>` section explicitly records that timeline. Data files take effect when a project enables `upgrading.packages: yes`, which the `deprecations` and `modernizations` [sets |configuration#Standards and Sets] do automatically. PHP deprecation data is activated separately via `upgrading.php.deprecatedApi: forbidden`, which is included in both the `deprecations` set and the `nette` standard.
 - **Write sections in descending order from the newest version down**, matching how official upgrade guides are written. Sections are merged by version regardless of their order in the file, and newer releases always take precedence.
-- **Which section applies** is decided by the lowest version your project's constraints in `composer.json` allow: the sections this version reaches apply.
+- **Which section applies** is decided by the lowest version your project's constraints in `composer.json` allow: the sections this version reaches apply, see [Lower Bounds Decide |upgrade#Lower Bounds Decide].
+- **A change carried to an older series** (the patch release 3.0.26 came out after 3.1.0, which lacks the change) names a version for each series, the oldest first: `since 3.0.26 3.1.2` applies in the 3.0 series from 3.0.26, in the 3.1 series from 3.1.2 and in every higher series from its start; a series between the listed ones or below the first does not have the change. Where the higher series had the change from its start and the older one got it from there, its start is named: `since 3.0.25 3.1`.
 - **Fixes valid in earlier versions** than the section's release use the `from` key, e.g. `{write: …, from: '8.0'}`. For example, `curl_close()` has been inert since PHP 8.0, but was only officially deprecated in PHP 8.5. In the `since 8.5` section, it is recorded as `'curl_close($handle)': {write: removed, from: '8.0'}`, safely removing calls in any project targeting PHP 8.0 or newer.
 - **Versions** are written without trailing zeros (`since 3.1`), and the key `since 3.10` is parsed as a string, preventing it from converting to the number 3.1.
 - **Constructs reverted by later releases** receive `keep` in that version's section (possibly also an explicit prohibition, like `IMAGE_MIME_TYPES` above).
 - **Chained renames** across multiple releases are written step by step: `REALPATH` to `Realpath`, and in the next release `Realpath` to `RealPath`; DressCode automatically rewrites code directly to the final end of the chain.
 
-A data file merely populates maps; a section containing a scalar value like `true` instead of a map is invalid. Built-in maps are referenced by short names (`replacedCalls`), while plugin maps use their full decision path (`acme.flagsAsNamedArguments`); unrecognized maps are skipped with a warning. Plugin rules shipped within the same package are the one exception: a data file can directly activate its requirement by stating the decision path and value in the version section where the rewrite becomes valid:
+A data file merely populates maps; a section containing a scalar value like `true` instead of a map is invalid. Built-in maps are referenced by short names (`replacedCalls`), while plugin maps use their full decision path (`nette.flagsAsNamedArguments`); unrecognized maps are skipped with a warning. Plugin rules shipped within the same package are the one exception: a data file can directly activate its requirement by stating the decision path and value in the version section where the rewrite becomes valid:
 
 ```neon
-package: acme/framework
+package: laravel/framework
 
 since 12.4:
-	acme.scopeAttribute: required
+	laravel.scopeAttribute: required
 ```
 
 The requirement activates once your project's lower bound reaches that section; sections above that threshold do not activate it and report nothing. Declaring requirements belonging to the engine or another plugin triggers an error, as a package cannot dictate general project coding standards.
@@ -330,7 +332,11 @@ The `DressCode\Testing\UpgradingTester` utility validates upgrade data files aga
 Assert::same([], DressCode\Testing\UpgradingTester::collectProblems(__DIR__ . '/../upgrading/forms.neon', __DIR__ . '/..'));
 ```
 
-Packages with custom rules pass their classes as the third argument so the data file is permitted to populate their maps.
+Packages with custom rules pass their classes as the third argument so the data file is permitted to populate their maps. The `collectPackageProblems()` method verifies the `packages` list against files on disk in both directions: reporting libraries described by files but missing from the list, as well as libraries in the list lacking data files:
+
+```php
+Assert::same([], DressCode\Testing\UpgradingTester::collectPackageProblems(__DIR__ . '/..'));
+```
 
 The best test of upgrade data is an end-to-end sample: real-world legacy code paired with its expected output and reports. It shows you what the data really does, and also what it would do wrong. The `runSample()` method executes fixes exactly as a project with enabled upgrade data would: applying all sections matching the installed library version and using static types from the project's PHPStan (writing code temporarily to `temp/` in the project root). Package rule requirements activate automatically based on sections; unactivated decisions can be passed via the third argument, grouped by section as in the configuration. The method returns the transformed code in `$result->output` and findings in `$result->violations`:
 
@@ -340,5 +346,51 @@ $result = DressCode\Testing\UpgradingTester::runSample($code, __DIR__ . '/..', n
 Assert::matchFile(__DIR__ . '/samples/forms.expected', $result->output);
 ```
 
+
+A Package for Upgrading an Ecosystem
+====================================
+
+Upgrade data for an entire ecosystem belongs in a dedicated package. Official packages from the `dresscode` vendor follow the naming convention `dresscode/upgrade-<ecosystem>`: `dresscode/upgrade-nette`, `dresscode/upgrade-symfony`, `dresscode/upgrade-laravel`, or `dresscode/upgrade-deegee` (for Dibi and Texy). This relieves libraries from maintaining upgrade data directly and allows packages to support older historical releases for which new versions will never be tagged. The architecture of an upgrade package:
+
+- A `composer.json` file with type `dresscode-plugin`, a dependency on `dresscode/dresscode`, ecosystem libraries in `require-dev` (needed for test validation), and `upgrading-dir` and `packages` defined under `extra.dresscode`,
+- An `upgrading/` directory containing one clean NEON file per library,
+- Automated tests: validation of every file and the `packages` list via `UpgradingTester`, along with integration samples for each library,
+- Custom rules with executable code where transformations cannot be expressed via declarative maps. The package registers them through its [plugin |presets-and-plugins] class under `extra.dresscode.plugin`, and their decisions live in a section named after the plugin (e.g. `nette.flagsAsNamedArguments`). During `check` and `fix`, projects activate them by listing the package name in `use`; `dresscode upgrade today` loads them automatically.
+
+```json
+{
+	"type": "dresscode-plugin",
+	"extra": {
+		"dresscode": {
+			"plugin": "DressCodeUpgrade\\Nette\\Plugin",
+			"upgrading-dir": "upgrading",
+			"packages": ["nette/forms", "nette/http"]
+		}
+	}
+}
+```
+
+The list of data files is not declared in the plugin class because data is loaded without executing package code; the plugin itself is instantiated only when a project explicitly allows it in `use`. Upgrade data populates plugin maps identically to engine maps, and requirements activate starting with the version where the rewrite becomes valid (e.g. `nette.linkArguments` from `nette/application` 3.3); both happen when a project enables `upgrading.packages: yes`. Projects do not need to enable them manually: they are provided to `dresscode upgrade today` and both sets automatically.
+
+The reference implementation is [dresscode/upgrade-nette |https://github.com/dg/dresscode-upgrade-nette].
+
+
+nette.flagsAsNamedArguments
+===========================
+
+Handles methods that previously accepted bitwise integer flags and now take modern named arguments. This map is not part of the DressCode engine; it is provided alongside its dedicated rule by the `dresscode/upgrade-nette` package, because so far only Nette has examples of such a change. In project configurations, it resides in the `nette` section under `flagsAsNamedArguments`. The key is an invocation with a flag placeholder at the end (or just before `...`); the value maps individual flag constants to specific named arguments:
+
+```neon
+nette.flagsAsNamedArguments:
+	'Nette\Utils\Json::encode($value, $flags)':
+		Nette\Utils\Json::PRETTY: {pretty: true}
+		Nette\Utils\Json::ESCAPE_UNICODE: {asciiSafe: true}
+	'Nette\Utils\Strings::split($subject, $pattern, $flags, ...)':
+		PREG_SPLIT_NO_EMPTY: {skipEmpty: true}
+		PREG_SPLIT_DELIM_CAPTURE: {}
+```
+
+An invocation like `Json::encode($data, Json::PRETTY | Json::ESCAPE_UNICODE)` becomes `Json::encode($data, pretty: true, asciiSafe: true)`. A constant is recognized by the class that declares it, so `self::PRETTY` or `$json::PRETTY` match correctly. An empty value `{}` marks a flag that the method now applies unconditionally. Positional arguments after the flags are converted to use their parameter names. Unrecognized flags or dynamic variables passed as flags are reported; literals in that position (such as `true` or `0`) indicate the call already targets the new API and are left alone. When several keys match a call, the first one in the map applies.
+
 {{maintitle: Replacement Maps: Describe an API Change for PHP Upgrades}}
-{{description: Reference for the maps DressCode uses to rewrite PHP code to a new API: members and argument shapes, PHP expressions as replacements, and data files of libraries.}}
+{{description: Reference for the maps DressCode uses to rewrite PHP code to a new API: members and argument shapes, PHP expressions as replacements, data files and upgrade packages.}}

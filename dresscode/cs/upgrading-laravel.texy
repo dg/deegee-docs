@@ -1,0 +1,224 @@
+Upgrade Laravel
+***************
+
+.[perex]
+Kód psaný pro Laravel 5.8 volá `str_slug()` a `array_get()`, ze kterých jsou dnes `Str::slug()` a `Arr::get()`. Balíček `dresscode/upgrade-laravel` obsahuje 179 takových změn frameworku od verze 6 až po tu současnou, od helperů přes `Request::get()` až po sloupce migrací odstraněné ve verzi 11. Přes stovku z nich DressCode rovnou opraví a u zbytku poradí, co napsat místo toho. U modelů, příkazů i jobů vám navíc nabídne moderní zápis pomocí atributů, jak to dělá Laravel 13.
+
+
+Instalace
+=========
+
+Aplikaci, která ještě běží na PHP starším než 8.4, upgradujte s DressCode nainstalovaným globálně, protože samotný nástroj vyžaduje PHP 8.4 (viz [Kde DressCode běží |upgrade#Kde DressCode běží]):
+
+```shell
+composer global require dresscode/dresscode dresscode/upgrade-laravel phpstan/phpstan
+dresscode upgrade today
+```
+
+Příkaz `upgrade today` si data i přepisy z balíčku najde sám, obejde se bez konfigurace a styl kódu nechá, jak je. Uplatní je jen tehdy, když projekt používá `laravel/framework`, a pouze pro verze, na které projekt [dosáhne |upgrade#Rozhodují dolní meze]. Postup po jednotlivých hlavních verzích i co dělat s tím, co zbude, popisuje stránka [Upgrade kódu |upgrade]. Projekt běžící na PHP 8.4 až 8.6 si může balíček přidat i jako vývojovou závislost (`composer require --dev dresscode/upgrade-laravel phpstan/phpstan`) a spouštět `vendor/bin/dresscode upgrade today`.
+
+.[note]
+Larastan v projektu ničemu nevadí, právě naopak: ať už ho máte v `phpstan.neon`, nebo ho zaregistroval `phpstan/extension-installer`, DressCode spustí aplikaci stejně jako PHPStan a volání fasády `Request::get()` přečte jako metodu třídy, která za ní stojí. Pokud při tom `bootstrap/app.php` selže, vypíše samotný Larastan hlášení "Application bootstrap failed" i s výjimkou, na které start aplikace zhavaroval, a celý běh ukončí. Pozor v CI: běh skončí nenulovým exit kódem, a když běží v jediném procesu, vrátí kód 1, stejně jako když DressCode najde v kódu nálezy. Alias z `config/app.php` zapsaný bez jmenného prostoru (`\Request::get()`) neodhalí žádná statická analýza, takže takové volání projde bez povšimnutí.
+
+
+Co se opraví
+============
+
+Takhle vypadá middleware, provider a controller psané pro Laravel 10 v projektu na Laravelu 13:
+
+```php .[before]
+use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken as Middleware;  // Class `Illuminate\Foundation\Http\Middleware\VerifyCsrfToken` is replaced by `Illuminate\Foundation\Http\Middleware\PreventRequestForgery`.
+
+class VerifyCsrfToken extends Middleware  // Class `Illuminate\Foundation\Http\Middleware\VerifyCsrfToken` is replaced by `Illuminate\Foundation\Http\Middleware\PreventRequestForgery`.
+{
+	protected $except = ['stripe/*'];
+}
+
+
+class AppServiceProvider extends ServiceProvider
+{
+	public function boot(): void
+	{
+		Schema::useNativeSchemaOperationsIfPossible();  // Static method `Illuminate\Support\Facades\Schema::useNativeSchemaOperationsIfPossible()` is removed: there is no replacement; the schema is always changed natively; drop the call, since laravel/framework 11.
+		URL::forceRootUrl(config('app.url'));  // Static method `Illuminate\Support\Facades\URL::forceRootUrl()` is replaced by `URL::useOrigin()`.
+	}
+}
+
+
+class ReportController
+{
+	public function show(Request $request): array
+	{
+		$limit = Limit::perMinute(60);
+		$limit->decayMinutes = 5;  // Property `Illuminate\Cache\RateLimiting\Limit::$decayMinutes` is replaced by `$this->decaySeconds = $value * 60`.
+		return [$request->get('day'), Schema::getAllTables()];  // Method `Illuminate\Http\Request::get()` is replaced by `Request::input()`.
+		                                                        // Static method `Illuminate\Support\Facades\Schema::getAllTables()` is removed: call `getTables()`, which returns arrays with the name and schema of each table, not rows of the database, since laravel/framework 11.
+	}
+}
+```
+
+Po spuštění `dresscode upgrade today`:
+
+```php .[after]
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery as Middleware;
+
+class VerifyCsrfToken extends Middleware
+{
+	protected $except = ['stripe/*'];
+}
+
+
+class AppServiceProvider extends ServiceProvider
+{
+	public function boot(): void
+	{
+		Schema::useNativeSchemaOperationsIfPossible();
+		URL::useOrigin(config('app.url'));
+	}
+}
+
+
+class ReportController
+{
+	public function show(Request $request): array
+	{
+		$limit = Limit::perMinute(60);
+		$limit->decaySeconds = 5 * 60;
+		return [$request->input('day'), Schema::getAllTables()];
+	}
+}
+```
+
+Minuty se převedly na sekundy, které v dané vlastnosti ukládá Laravel 11. Volání `Schema::getAllTables()` zůstalo netknuté: metoda `getTables()` vrací pole se jménem a schématem každé tabulky namísto řádků z databáze a to, jak s nimi má kód naložit, musíte rozhodnout sami.
+
+Příklady toho, co balíček opravuje, podle typu změn:
+
+- **helpery Laravelu 5.8**: `str_slug()`, `str_limit()`, `array_get()`, `studly_case()` a 35 dalších na metody `Str` a `Arr` se stejnými argumenty, i s importem,
+- **přejmenované třídy**: `VerifyCsrfToken` a `ValidateCsrfToken` na `PreventRequestForgery`, trait `HasVersion7Uuids` na `HasUuids`, fasádu `Input` na `Request`, `Resource` na `JsonResource` a testovací `TestResponse` i `Assert` do jmenného prostoru `Illuminate\Testing`; přepíše se import, klauzule `extends`, operátor `::class` i volání `withoutMiddleware()`,
+- **přejmenované členy**: `Request::get()` na `input()` i při volání přes fasádu, `dispatchNow()` u jobů na `dispatchSync()`, `forceRootUrl()` na `useOrigin()`, metody kolekcí jako `containsOneItem()` na `hasSole()`, vlastnost `QueueBusy::$connection` na `$connectionName` a další,
+- **volání jiného tvaru**: `$limit->decayMinutes` převede na sekundy, `$event->exceptionOccurred` na `$event->exception !== null`, testovací `assertDeleted()` na `assertModelMissing()`, sloupce migrací `double('x', 8, 2)` a `unsignedDecimal()` na podobu vyžadovanou Laravelem 11 a další.
+
+Úplný přehled najdete přímo v datech balíčku, v souboru `upgrading/framework.neon`.
+
+Helper volaný bez zpětného lomítka uvnitř jmenného prostoru, jak je v aplikaci obvyklé, DressCode přepíše jen s `--fix-risky`: stejnojmennou funkci by mohl deklarovat daný prostor. `str_contains()`, `array_first()` a `array_last()` data nechávají být, protože dnes jsou to funkce PHP.
+
+.[note]
+Metody `Request::get()` a `input()` nejsou úplně totéž: `get()` čte napřed atributy routy, pak query a nakonec tělo požadavku, zatímco `input()` atributy nečte, tělo má před query a klíč s tečkou bere jako cestu do pole. Samotný Laravel u zastaralého `get()` doporučuje `input()` a DressCode ho píše také; hodnotu, kterou middleware nastaví jako atribut routy, čtěte přes `$request->attributes->get()`.
+
+Změny v signaturách žádná data nepotřebují: novou metodu z kontraktu i návratový typ, který musí dceřiná třída doplnit, DressCode ohlásí a zapíše přímo podle deklarací nainstalované verze. Doplnění návratového typu je [riziková oprava (risky fix) |configuration#risky-fixes], protože tělo metody může vracet jinou hodnotu.
+
+
+Co zůstane na vás
+=================
+
+Kde náhrada není, vrací něco jiného nebo se liší podle databáze, DressCode místo ohlásí a poradí, co napsat. Třeba Doctrine DBAL, se kterým Laravel 11 skončil, nebo prostorové sloupce migrací:
+
+```
+Method `Illuminate\Database\Connection::getDoctrineSchemaManager()` is removed: read the schema by the schema builder, such as `Schema::getTables()`, `getColumns()` or `getIndexes()`, since laravel/framework 11.
+Method `Illuminate\Database\Schema\Blueprint::point()` is removed: call `geometry()` or `geography()` with the subtype, such as `geography($column, 'point')`; the column type it creates depends on the database, since laravel/framework 11.
+```
+
+Stejným způsobem se ohlásí i další místa, například:
+
+- **pošta**: přechod ze Swift Maileru na Symfony Mailer (`getSwiftMessage()`, `withSwiftMessage()`, `TransportManager`) a ovladače Mandrill a SparkPost, které framework už nemá,
+- **testy**: model factories zapsané před Laravelem 8 včetně helperu `factory()` a trait `MocksApplicationServices`,
+- **fronty**: prvky jobu `retryAfter()`, `$retryAfter` a `$timeoutAt`, namísto kterých systém front čte `backoff()`, `$backoff` a `$retryUntil`,
+- **databáze**: konstruktory gramatik a třídy `Blueprint`, které v Laravelu 12 vyžadují databázové spojení, volání `withTablePrefix()`, sloupec `float()` s parametry `$total` a `$places` či trait `DetectsDeadlocks`,
+- **ostatní**: helper `elixir()`, validace hesel v `PasswordBroker`, ovladač Rackspace souborového systému a trait `DetectsApplicationNamespace`.
+
+Kompletní seznam i s doporučeným postupem náhrady najdete opět v datech balíčku.
+
+Co framework jen označil jako zastaralé a náhradu k tomu napsal, v datech často není. S typy to DressCode ohlásí, a kde anotace náhradu jmenuje, i přepíše. Změny chování a konfigurace data nezachytí vůbec, ty najdete v průvodci upgradem Laravelu.
+
+
+Aby se staré API nevracelo
+==========================
+
+Aby se staré API do kódu nepozorovaně nevrátilo, například v průběžné integraci, doplňte do konfigurace typovou analýzu, sadu `deprecations` a název balíčku, který aktivuje příslušné přepisy v sekci `laravel` (viz [Upgrade kódu |upgrade#Aby se staré API nevracelo]):
+
+```neon
+typeAnalysis: phpstan
+
+use:
+	- perCs           # váš standard
+	- deprecations
+	- upgrade-laravel
+```
+
+
+Nový zápis modelů
+=================
+
+Laravel 11 čte přetypování hodnot modelu z metody `casts()`, Laravel 12.4 pozná lokální scope podle atributu `#[Scope]` místo předpony `scope` a Laravel 13 čte z atributů třídy to, co dřív četl z vlastností, třeba `#[Table('posts')]` místo `protected $table = 'posts'`. Starý zápis funguje dál, a proto je tohle nabídka, ne oprava. Získáte ji spolu s ostatními daty balíčku, s konfigurací z předchozí sekce:
+
+```neon
+typeAnalysis: phpstan
+
+use:
+	- perCs           # váš standard
+	- deprecations
+	- upgrade-laravel
+```
+
+```php .[before]
+class Post extends Model
+{
+	protected $table = 'blog_posts';  // Property `Illuminate\Database\Eloquent\Model::$table` is replaced by the attribute `#[Illuminate\Database\Eloquent\Attributes\Table]`.
+
+	public $timestamps = false;  // Property `Illuminate\Database\Eloquent\Model::$timestamps` is replaced by the attribute `#[Illuminate\Database\Eloquent\Attributes\WithoutTimestamps]`.
+
+	protected $fillable = ['title', 'body'];  // Property `Illuminate\Database\Eloquent\Model::$fillable` is replaced by the attribute `#[Illuminate\Database\Eloquent\Attributes\Fillable]`.
+
+	protected $casts = ['published_at' => 'datetime'];  // Property `Illuminate\Database\Eloquent\Model::$casts` is replaced by the method `casts()`.
+
+
+	public function scopePublished(Builder $query): void  // Method `scopePublished()` is replaced by the method `published()` with the attribute `#[Illuminate\Database\Eloquent\Attributes\Scope]`.
+	{
+		$query->whereNotNull('published_at');
+	}
+}
+```
+
+Po spuštění `dresscode fix --fix-risky`:
+
+```php .[after]
+#[WithoutTimestamps]
+#[Table(name: 'blog_posts')]
+#[Fillable(['title', 'body'])]
+class Post extends Model
+{
+	protected function casts(): array
+	{
+		return ['published_at' => 'datetime'];
+	}
+
+
+	#[Scope]
+	protected function published(Builder $query): void
+	{
+		$query->whereNotNull('published_at');
+	}
+}
+```
+
+Vlastnosti stejné třídy atributu, `$table`, `$primaryKey` a `$keyType`, se sloučí do jednoho `#[Table]`; které atributy data znají pro modely, příkazy, joby i další třídy, vypisuje stránka [Přechod na Laravel 13 |upgrade-to-laravel-13#Atributy Laravelu 13]. Přepis scope je riziková oprava, proto vyžaduje `--fix-risky`: volání `scopePublished()` starým jménem v jiném souboru DressCode nevidí. Metodu `published()` navíc nastaví jako chráněnou, protože statické volání `Post::published()` by k ní jinak nedošlo.
+
+.[note]
+Metodu `casts()` zapisuje rozhodnutí `laravel.castsMethod` od `laravel/framework` 11 a scope s atributem `laravel.scopeAttribute` od 12.4. Zapnou je data sama a hlídá je plugin, který pustí dovnitř jméno balíčku v `use`; kdo některé nechce, vypne ho v sekci `laravel` hodnotou `keep`.
+
+
+Co balíček pokrývá
+==================
+
+| co | verze |
+|---|---|
+| helpery `str_*` a `array_*` | 6 |
+| zastaralé a odstraněné API frameworku | 6 až [13 |upgrade-to-laravel-13] |
+| atributy místo vlastností | [13 |upgrade-to-laravel-13] |
+| `casts()` místo `$casts` | 11 |
+| `#[Scope]` místo předpony `scope` | 12.4 |
+
+Balíček začíná Laravelem 6, takže převede kód psaný pro Laravel 5.8; dál postupujte po jedné hlavní verzi, jak popisuje [Upgrade kódu |upgrade#Po jedné hlavní verzi, ručně]. Pro verze starší než 5.8 data nemá a přechod na 5.8 musíte udělat ručně.
+
+{{maintitle: Automatický upgrade kódu pro Laravel}}
+{{description: Balíček dresscode/upgrade-laravel nese změny frameworku Laravel od verze 6 po současnou a nabídku atributů Laravelu 13, které DressCode přepíše nebo ohlásí.}}
