@@ -114,7 +114,7 @@ foreach ($batch->getResults() as $customId => $result) {
 
 This is where reading item by item pays off most: pictures are megabytes and a batch happily holds a hundred of them, so the difference between "hold one" and "hold all" is the difference between running and hitting `memory_limit`.
 
-With OpenAI, a request that ended without a picture arrives as a failure with `$result->error` filled in, rather than as an empty message.
+With OpenAI, a request that ended without a picture arrives as a failure with `$result->error` filled in, rather than as an empty message. Gemini reports this way an answer that carries nothing at all, for instance when a safety filter stopped the picture. When the model sends an explanation instead of the picture, you get a message with that text.
 
 What may share one job is decided by the provider, not by the library. **OpenAI runs one job on one endpoint**, so there images cannot share a batch with conversations and generating cannot share one with editing; mixed requests are reported before anything is submitted. **Gemini has no such rule**, because it draws through the same endpoint it talks through, so one batch of its own can carry both text and pictures.
 
@@ -124,7 +124,7 @@ Watching and Cancelling a Job
 
 A job's status takes one of four values: `InProgress` while the work goes on (a job being cancelled included), `Completed` after a successful finish, `Failed` when the job failed, expired or was cancelled, and `Other` for states that do not fit this scale.
 
-Do not go for the results only on `Completed`, though. A cancelled or expired job hands over the requests it managed to finish, and you have paid for those; only one that is still running has nothing.
+Do not go for the results only on `Completed`, though. A cancelled or expired job hands over the requests it managed to finish, and you have paid for those. Gemini is the exception, it keeps no results of a cancelled or expired job.
 
 ```php
 $batch = $client->retrieveBatch($batchId);
@@ -134,7 +134,7 @@ echo 'created: ', $batch->getCreatedAt()?->format('j M H:i'), "\n";
 echo 'done:    ', $batch->getCompletedAt()?->format('j M H:i') ?? 'not yet', "\n";
 ```
 
-A job in progress can be cancelled with `cancelBatch($id)`. You get an overview of your jobs from `listBatches()`, which is read with a `foreach` and **fetches further pages as you reach them**, so a hundred jobs read like one and a loop you break out of sends no more requests. The listing carries only the job headers; **the library fetches the results only at the moment you start reading them** through `getResults()`.
+A job in progress can be cancelled with `cancelBatch($id)`. Check first that it still runs, though: Gemini cancels even a job that has already finished and throws its results away. You get an overview of your jobs from `listBatches()`, which is read with a `foreach` and **fetches further pages as you reach them**, so a hundred jobs read like one and a loop you break out of sends no more requests. The listing carries only the job headers; **the library fetches the results only at the moment you start reading them** through `getResults()`.
 
 ```php
 foreach ($client->listBatches() as $batch) {

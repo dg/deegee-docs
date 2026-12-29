@@ -114,7 +114,7 @@ foreach ($batch->getResults() as $customId => $result) {
 
 Tady se to čtení po jedné položce vyplatí nejvíc: obrázky jsou megabajty a dávka jich klidně nese stovku, takže rozdíl mezi "drž jeden" a "drž všechny" je rozdíl mezi během a pádem na `memory_limit`.
 
-U OpenAI platí, že požadavek, který skončil bez obrázku, přijde jako selhání s vyplněným `$result->error`, ne jako prázdná zpráva.
+U OpenAI platí, že požadavek, který skončil bez obrázku, přijde jako selhání s vyplněným `$result->error`, ne jako prázdná zpráva. U Gemini se tak hlásí odpověď, která nenese vůbec nic, třeba když obrázek zastavil bezpečnostní filtr. Když model místo obrázku pošle vysvětlení, dostaneš zprávu s tím textem.
 
 Co smí být v jedné úloze pohromadě, určuje provider, ne knihovna. **OpenAI jede jednu úlohu jedním endpointem**, takže tam obrázky nemůžou sdílet dávku s konverzacemi a generování nemůže sdílet dávku s úpravami; smíchané požadavky knihovna ohlásí dřív, než cokoli odešle. **Gemini žádné takové pravidlo nemá**, protože kreslí tímtéž endpointem, kterým mluví, takže u něj v jedné dávce klidně poletí text i obrázky.
 
@@ -124,7 +124,7 @@ Sledování a zrušení úlohy
 
 Stav úlohy nabývá čtyř hodnot: `InProgress`, dokud se pracuje (i když se úloha právě ruší), `Completed` po úspěšném dokončení, `Failed`, když úloha skončila neúspěchem, vypršela nebo byla zrušena, a `Other` pro stavy, které do téhle škály nezapadají.
 
-Za výsledky si ale nechoď jen při `Completed`. Zrušená i vypršelá úloha ti vydá požadavky, které stihla dokončit, a ty už jsou zaplacené; nic nemá jen ta, která pořád běží.
+Za výsledky si ale nechoď jen při `Completed`. Zrušená i vypršelá úloha ti vydá požadavky, které stihla dokončit, a ty už jsou zaplacené. Výjimkou je Gemini, u něj po zrušené ani vypršelé úloze žádné výsledky nezbudou.
 
 ```php
 $batch = $client->retrieveBatch($batchId);
@@ -134,7 +134,7 @@ echo 'zadáno:   ', $batch->getCreatedAt()?->format('j.n. H:i'), "\n";
 echo 'hotovo:   ', $batch->getCompletedAt()?->format('j.n. H:i') ?? 'zatím ne', "\n";
 ```
 
-Rozpracovanou úlohu jde zrušit metodou `cancelBatch($id)`. Přehled svých úloh dostaneš z `listBatches()`, které se prochází `foreach`em a **další stránky si dotahuje samo, jak na ně dojdeš**, takže se stovka úloh čte stejně jako jedna a přerušený cyklus další požadavky nepošle. Seznam nese jen hlavičky úloh; **výsledky si knihovna dotáhne až ve chvíli, kdy je začneš číst** přes `getResults()`.
+Rozpracovanou úlohu jde zrušit metodou `cancelBatch($id)`. Napřed si ale ověř, že ještě běží: Gemini zruší i úlohu, která už skončila, a její výsledky zahodí. Přehled svých úloh dostaneš z `listBatches()`, které se prochází `foreach`em a **další stránky si dotahuje samo, jak na ně dojdeš**, takže se stovka úloh čte stejně jako jedna a přerušený cyklus další požadavky nepošle. Seznam nese jen hlavičky úloh; **výsledky si knihovna dotáhne až ve chvíli, kdy je začneš číst** přes `getResults()`.
 
 ```php
 foreach ($client->listBatches() as $batch) {
