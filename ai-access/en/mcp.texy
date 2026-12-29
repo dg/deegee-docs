@@ -10,10 +10,11 @@ What It Is For
 
 AI assistants such as Cursor, Gemini CLI or Claude Code can use tools. A tool is anything the assistant may call while working for you: read a file, run the tests, look into a database. The tools reach the assistant through MCP (Model Context Protocol), a common way of plugging them in, so a tool written once works in every assistant that speaks MCP.
 
-AI Access MCP is such a tool, built on this library. It gives your assistant two abilities it does not have on its own:
+AI Access MCP is such a tool, built on this library. It gives your assistant abilities it does not have on its own:
 
 - **`generate_text` asks another model.** Gemini or GPT reads files, answers, rewrites, translates or gives a second opinion.
 - **`generate_image` draws an image** with an OpenAI model and saves it to the file the assistant names.
+- **Batches do the same for half the price** when you have many tasks and the result can wait. More about them [below |#Batches at Half the Price].
 
 You keep talking to your assistant the way you are used to, and you only tell it whom to ask:
 
@@ -54,7 +55,7 @@ The assistant starts the server itself, so you only tell it how. In Claude Code 
 }
 ```
 
-Notice that the keys themselves are not in the file. Each variable holds only the path to a file with the key, so the configuration can be shared or committed without giving the keys away. A tool appears only when its provider has a key: with the Gemini key alone you get `generate_text`, with the OpenAI key both tools.
+Notice that the keys themselves are not in the file. Each variable holds only the path to a file with the key, so the configuration can be shared or committed without giving the keys away. A tool appears only when its provider has a key: with the Gemini key alone you get texts and batches of texts, with the OpenAI key alone texts, images and batches of images.
 
 The roots say which directories the tools may read and write; on Windows they are separated by `;`, elsewhere by `:`. Until you set them, the server touches no file at all. More about that [below |#What It Guards You Against].
 
@@ -67,7 +68,7 @@ Other assistants take the same block, only from another file:
 | Cursor         | `.cursor/mcp.json` in the project, or `~/.cursor/mcp.json`                  |
 | Gemini CLI     | `.gemini/settings.json` in the project, or `~/.gemini/settings.json`        |
 
-The default models are `gemini-3.8-flash` for text and `gpt-image-2` for images. The variables `AI_ACCESS_TEXT_MODEL` and `AI_ACCESS_IMAGE_MODEL` change them, and the assistant may also pick a model for a single call.
+Texts are written by `gemini-3.8-flash`, or by `gpt-6.2-sol` when you have only the OpenAI key. Images are drawn by `gpt-image-2.5-sunburst`. To change these defaults, set the variables `AI_ACCESS_TEXT_MODEL` and `AI_ACCESS_IMAGE_MODEL`. The assistant may also pick a model for a single call.
 
 
 Asking Another Model
@@ -100,7 +101,7 @@ The answer can follow a JSON schema given in `responseSchema`, and the server ch
 Long Inputs and the Gemini Cache
 ================================
 
-Some work comes in batches with a large shared input. You rewrite a manual page by page, and each time Gemini should see the pages already finished, so that it keeps the same words and tone. That is what `context` is for: files shared by the calls of the batch.
+Some work is a series of calls with a large shared input. You rewrite a manual page by page, and each time Gemini should see the pages already finished, so that it keeps the same words and tone. That is what `context` is for: files shared by all the calls.
 
 With Gemini the server stores the context together with the instructions in an explicit cache. Every later call with the same model, instructions and context reads it at a tenth of the input price, and the result tells you whether the cache was `created` or `reused` and how many tokens came from it. Another context replaces the cache, and a context too short to be cached is sent the ordinary way. Keeping the cache is paid by the hour; the result reports it as `storageCostPerHour`.
 
@@ -113,15 +114,75 @@ Generating Images
 Beside the image the server writes the prompt to a `.txt` file of the same name, so you always know what an image was made from. The result carries a small preview, so the assistant sees what came out and can tell you.
 
 
+Batches at Half the Price
+=========================
+
+Do you want to rewrite a whole manual or draw a picture for every chapter, and the result can wait? Send everything at once as a batch and you pay half. The provider works on the tasks when it has room for them, usually within minutes, at the latest within 24 hours.
+
+A batch of texts is sent by `submit_text_batch` and processed by Gemini, a batch of images is sent by `submit_image_batch` and drawn by an OpenAI model. All you have to say is:
+
+> Ask Gemini to rewrite all the pages in `docs` so a beginner can follow them. There is no hurry, send them as a batch.
+
+The assistant prepares a request for each page: the prompt, the files and the path where the answer will be saved. What the requests share is written only once, next to them:
+
+```json
+{
+	"requests": [
+		{
+			"prompt": "Rewrite the prose of docs/install.md so a beginner can follow it.",
+			"files": ["/home/me/projects/app/docs/install.md"],
+			"outputFile": "/home/me/projects/app/docs/install.proposal.md"
+		},
+		{
+			"prompt": "Rewrite the prose of docs/forms.md so a beginner can follow it.",
+			"files": ["/home/me/projects/app/docs/forms.md"],
+			"outputFile": "/home/me/projects/app/docs/forms.proposal.md"
+		}
+	],
+	"instructions": "Keep code blocks and links as they are.",
+	"context": ["/home/me/projects/app/docs/glossary.md"]
+}
+```
+
+Here `context` holds a glossary, so that all the pages use the same words. Before the server sends anything, it checks all the files and paths, so a typo shows up right away and not the next day. And when there are hundreds of requests, the assistant does not have to write them out: a script puts them in a JSON file and the tool gets only its path in `requestsFile`.
+
+With images, the shared description of the style goes to `promptPrefix`, and the prompt of each image then says only what it shows:
+
+```json
+{
+	"promptPrefix": "A watercolour in warm colours, without any text.",
+	"images": [
+		{
+			"prompt": "An open toolbox on a wooden table",
+			"path": "/home/me/projects/app/docs/images/install.webp"
+		},
+		{
+			"prompt": "A stack of paper forms and a pen",
+			"path": "/home/me/projects/app/docs/images/forms.webp"
+		}
+	],
+	"size": "1536x1024"
+}
+```
+
+Sending returns the `id` of the batch, and the assistant uses it later to collect the batch with `get_text_batch` or `get_image_batch`. Each answer is saved to its own file, and images come with one preview of them together. Just ask, even the next day and in another conversation: "is yesterday's batch ready?" Without an `id` the tool lists the batches of the last seven days.
+
+Collecting costs nothing, and it tells you what the whole batch cost. You can repeat it: what is already saved is not saved again. If somebody has taken the name of a file in the meantime, the result gets a number, such as `install.proposal-2.md`, because it is already paid for.
+
+Changed your mind? As long as the batch runs, you can have it cancelled. You get the images finished until then. Gemini, however, returns no answer of a cancelled batch of texts, not even a finished one, so the server never cancels a finished batch and saves it for you instead.
+
+Half the price has one exception: the shared `context`, which Gemini reads from the [cache |#Long Inputs and the Gemini Cache], costs the same as in single calls. How batches work at the providers is described on the page about [batch processing |batch].
+
+
 What It Guards You Against
 ==========================
 
 A model that hands work over to another one spends real money, and it does so in a conversation that may contain text from the web or from an e-mail. The server counts with that:
 
-- **It asks for your consent.** Its instructions tell the assistant that every call costs money and runs only with your explicit consent, and that only you judge an image.
+- **It asks for your consent.** Its instructions tell the assistant that texts and images cost money, so it may have them made only with your explicit consent, and that only you judge an image.
 - **It never pays twice for one answer.** A request that may have reached the provider is not repeated after a timeout or a lost connection, nor after a gateway gave up. That is the [RetryClient |http] of this library at work.
 - **It never overwrites a file.** The name of the output is claimed before the paid call, so two assistants working at once never write the same file and a taken name costs nothing.
-- **It reads and writes only where you allow.** Outside the roots nothing is touched, and the directory of a key file and `.env` files are refused even inside them. Text answers are written only as `.txt`, `.md`, `.json` and similar, never as a script.
+- **It reads and writes only where you allow.** Outside the roots nothing is touched. And what looks like a secret is refused even inside them: the directory of a key file, `.env` files, `secrets.neon`, `deployment.ini` and private keys. Do you keep secrets elsewhere too? Add names of files, such as `*.token`, or whole paths to the variable `AI_ACCESS_DENIED`; they are separated like the roots. Text answers are written only as `.txt`, `.md`, `.json` and similar, never as a script.
 
 
 What It Costs

@@ -10,10 +10,11 @@ K čemu to je
 
 AI asistenti jako Cursor, Gemini CLI nebo Claude Code umějí používat nástroje. Nástroj je cokoli, co asistent smí zavolat, zatímco pro tebe pracuje: přečíst soubor, spustit testy, podívat se do databáze. Nástroje se k asistentovi dostávají přes MCP (Model Context Protocol), společný způsob, jak je připojit, takže jednou napsaný nástroj funguje v každém asistentovi, který MCP umí.
 
-AI Access MCP je takový nástroj postavený na téhle knihovně. Dá tvému asistentovi dvě schopnosti, které sám nemá:
+AI Access MCP je takový nástroj postavený na téhle knihovně. Dá tvému asistentovi schopnosti, které sám nemá:
 
 - **`generate_text` se zeptá jiného modelu.** Gemini nebo GPT přečte soubory, odpoví, přepíše, přeloží nebo dá druhý názor.
 - **`generate_image` nakreslí obrázek** modelem od OpenAI a uloží ho do souboru, který asistent určí.
+- **Dávky udělají totéž za polovinu ceny**, když máš úkolů hodně a výsledek nemusí být hned. Víc o nich [níže |#Dávky za poloviční cenu].
 
 S asistentem dál mluvíš, jak jsi zvyklý, a jen mu řekneš, koho se má zeptat:
 
@@ -54,7 +55,7 @@ Server si asistent spouští sám, ty mu jen řekneš jak. V Claude Code k tomu 
 }
 ```
 
-Všimni si, že samotné klíče v souboru nejsou. Každá proměnná obsahuje jen cestu k souboru s klíčem, takže konfiguraci můžeš sdílet i commitnout, aniž bys klíče prozradil. Nástroj se objeví, jen když má jeho provider klíč: se samotným klíčem od Gemini dostaneš `generate_text`, s klíčem od OpenAI oba nástroje.
+Všimni si, že samotné klíče v souboru nejsou. Každá proměnná obsahuje jen cestu k souboru s klíčem, takže konfiguraci můžeš sdílet i commitnout, aniž bys klíče prozradil. Nástroj se objeví, jen když má jeho provider klíč: se samotným klíčem od Gemini dostaneš texty a dávky textů, se samotným klíčem od OpenAI texty, obrázky a dávky obrázků.
 
 Kořeny říkají, ve kterých adresářích smějí nástroje číst a zapisovat; na Windows se oddělují `;`, jinde `:`. Dokud je nenastavíš, server nesáhne na žádný soubor. Víc o tom [níže |#Před čím tě chrání].
 
@@ -67,7 +68,7 @@ Ostatní asistenti berou stejný blok, jen z jiného souboru:
 | Cursor         | `.cursor/mcp.json` v projektu, nebo `~/.cursor/mcp.json`                    |
 | Gemini CLI     | `.gemini/settings.json` v projektu, nebo `~/.gemini/settings.json`          |
 
-Výchozí modely jsou `gemini-3.8-flash` pro text a `gpt-image-2` pro obrázky. Proměnné `AI_ACCESS_TEXT_MODEL` a `AI_ACCESS_IMAGE_MODEL` je změní a asistent si model může zvolit i pro jedno volání.
+Texty píše `gemini-3.8-flash`, a když máš jen klíč od OpenAI, `gpt-6.2-sol`. Obrázky kreslí `gpt-image-2.5-sunburst`. Tyto výchozí modely změníš proměnnými `AI_ACCESS_TEXT_MODEL` a `AI_ACCESS_IMAGE_MODEL` a asistent si může zvolit model i pro jedno volání.
 
 
 Dotaz na jiný model
@@ -100,7 +101,7 @@ Odpověď se může řídit JSON schématem v `responseSchema` a server zkontrol
 Dlouhé vstupy a cache Gemini
 ============================
 
-Některá práce přichází v dávkách s velkým společným vstupem. Přepisuješ manuál stránku po stránce a Gemini má pokaždé vidět stránky, které už jsou hotové, aby držel stejná slova a tón. Na to je `context`: soubory společné voláním dávky.
+Některá práce je řada volání s velkým společným vstupem. Přepisuješ manuál stránku po stránce a Gemini má pokaždé vidět stránky, které už jsou hotové, aby držel stejná slova a tón. Na to je `context`: soubory společné všem voláním.
 
 U Gemini server uloží kontext spolu s instrukcemi do explicitní cache. Každé další volání se stejným modelem, instrukcemi a kontextem ji čte za desetinu ceny vstupu a výsledek ti řekne, jestli cache vznikla (`created`), nebo se použila (`reused`), a kolik tokenů z ní šlo. Jiný kontext cache nahradí a kontext příliš krátký na cache se pošle obyčejně. Uložení cache se platí po hodinách; výsledek to hlásí jako `storageCostPerHour`.
 
@@ -113,15 +114,75 @@ Generování obrázků
 Vedle obrázku server zapíše prompt do souboru `.txt` se stejným jménem, takže vždycky víš, z čeho obrázek vznikl. Výsledek nese malý náhled, takže asistent vidí, co vyšlo, a může ti to říct.
 
 
+Dávky za poloviční cenu
+=======================
+
+Chceš přepsat celý manuál nebo nakreslit obrázek ke každé kapitole a výsledek nemusí být hned? Pošli všechno najednou jako dávku a zaplatíš polovinu. Provider úkoly zpracuje, až bude mít volnou kapacitu, obvykle během minut, nejpozději do 24 hodin.
+
+Dávku textů odešle `submit_text_batch` a zpracuje ji Gemini, dávku obrázků odešle `submit_image_batch` a nakreslí ji model od OpenAI. Tobě stačí říct:
+
+> Ať Gemini přepíše všechny stránky v `docs` tak, aby je pochopil začátečník. Nespěchá to, pošli je jako dávku.
+
+Asistent připraví pro každou stránku vlastní požadavek: prompt, soubory a cestu, kam se má uložit odpověď. Co mají požadavky společné, napíše jen jednou vedle nich:
+
+```json
+{
+	"requests": [
+		{
+			"prompt": "Rewrite the prose of docs/install.md so a beginner can follow it.",
+			"files": ["/home/me/projects/app/docs/install.md"],
+			"outputFile": "/home/me/projects/app/docs/install.proposal.md"
+		},
+		{
+			"prompt": "Rewrite the prose of docs/forms.md so a beginner can follow it.",
+			"files": ["/home/me/projects/app/docs/forms.md"],
+			"outputFile": "/home/me/projects/app/docs/forms.proposal.md"
+		}
+	],
+	"instructions": "Keep code blocks and links as they are.",
+	"context": ["/home/me/projects/app/docs/glossary.md"]
+}
+```
+
+V `context` je tady slovníček pojmů, aby všechny stránky používaly stejná slova. Než server cokoli odešle, ověří všechny soubory a cesty, takže se překlep ukáže hned, a ne až druhý den. A když jsou požadavků stovky, nemusí je asistent vypisovat: připraví je skript do souboru JSON a nástroj dostane jen jeho cestu v `requestsFile`.
+
+U obrázků patří společný popis stylu do `promptPrefix` a prompt každého obrázku pak říká jen to, co na něm je:
+
+```json
+{
+	"promptPrefix": "A watercolour in warm colours, without any text.",
+	"images": [
+		{
+			"prompt": "An open toolbox on a wooden table",
+			"path": "/home/me/projects/app/docs/images/install.webp"
+		},
+		{
+			"prompt": "A stack of paper forms and a pen",
+			"path": "/home/me/projects/app/docs/images/forms.webp"
+		}
+	],
+	"size": "1536x1024"
+}
+```
+
+Odeslání vrátí `id` dávky a asistent ji podle něj později vyzvedne nástrojem `get_text_batch` nebo `get_image_batch`. Každá odpověď se uloží do svého souboru a k obrázkům dostaneš společný náhled. Stačí se zeptat, klidně druhý den a v jiném rozhovoru: "je ta včerejší dávka hotová?" Bez `id` totiž nástroj vypíše dávky za posledních sedm dní.
+
+Vyzvednutí nic nestojí a dozvíš se při něm, kolik stála celá dávka. Můžeš ho klidně zopakovat: co už je uložené, se podruhé neuloží. Kdyby jméno souboru mezitím někdo obsadil, výsledek dostane číslo, třeba `install.proposal-2.md`, protože je už zaplacený.
+
+Rozmyslel sis to? Dokud dávka běží, můžeš ji nechat zrušit. Obrázky, které se do té doby stihly, dostaneš. Gemini ale ze zrušené dávky textů nevydá žádnou odpověď, ani tu hotovou, takže hotovou dávku server raději nezruší a uloží ti ji.
+
+Poloviční cena má jednu výjimku: společný `context`, který si Gemini čte z [cache |#Dlouhé vstupy a cache Gemini], stojí stejně jako u jednotlivých volání. Jak dávky u providerů fungují, popisuje stránka o [dávkovém zpracování |batch].
+
+
 Před čím tě chrání
 ==================
 
 Model, který předává práci jinému, utrácí skutečné peníze, a dělá to v rozhovoru, ve kterém může být text z webu nebo z e-mailu. Server s tím počítá:
 
-- **Ptá se na tvůj souhlas.** Jeho instrukce asistentovi říkají, že každé volání stojí peníze a běží jen s tvým výslovným souhlasem a že obrázek posuzuješ jen ty.
+- **Ptá se na tvůj souhlas.** Jeho instrukce asistentovi říkají, že texty i obrázky stojí peníze, takže je smí nechat vytvořit jen s tvým výslovným souhlasem, a že obrázek posuzuješ jen ty.
 - **Nikdy nezaplatí jednu odpověď dvakrát.** Požadavek, který se mohl k providerovi dostat, se po vypršení času ani po spadlém spojení neopakuje, ani když to po cestě vzdá brána. Postará se o to [RetryClient |http] z této knihovny.
 - **Nikdy nepřepíše soubor.** Jméno výstupu si zarezervuje ještě před placeným voláním, takže dva asistenti pracující naráz nikdy nezapíšou tentýž soubor a obsazené jméno nic nestojí.
-- **Čte a zapisuje jen tam, kde dovolíš.** Mimo kořeny na nic nesáhne a adresář se souborem klíče a soubory `.env` odmítne i uvnitř nich. Textové odpovědi zapíše jen jako `.txt`, `.md`, `.json` a podobné, nikdy jako skript.
+- **Čte a zapisuje jen tam, kde dovolíš.** Mimo kořeny na nic nesáhne. A co vypadá jako tajemství, odmítne i uvnitř nich: adresář se souborem klíče, soubory `.env`, `secrets.neon`, `deployment.ini` a soukromé klíče. Máš tajemství i jinde? Přidej do proměnné `AI_ACCESS_DENIED` jména souborů, třeba `*.token`, nebo celé cesty; oddělují se stejně jako kořeny. Textové odpovědi zapíše jen jako `.txt`, `.md`, `.json` a podobné, nikdy jako skript.
 
 
 Kolik to stojí
